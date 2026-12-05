@@ -1,6 +1,6 @@
 import { extname } from "node:path";
-import { stat } from "node:fs/promises";
-import ExcelJS from "exceljs";
+import { readFile, stat } from "node:fs/promises";
+import { read, utils, type CellObject } from "xlsx";
 import yauzl from "yauzl";
 
 export type TabularFileLimits = {
@@ -30,21 +30,22 @@ export async function* streamTabularFileRows(filePath: string, limits: TabularFi
   const effectiveLimits = { ...DEFAULT_LIMITS, ...limits };
   await validateXlsxArchive(filePath, effectiveLimits);
 
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(filePath);
-  const worksheet = workbook.worksheets[0];
-  if (!worksheet) {
-    throw new Error("XLSX file does not contain a worksheet.");
-  }
-  if (worksheet.rowCount > effectiveLimits.maxRows) throw new Error(`XLSX worksheet exceeds the ${effectiveLimits.maxRows} row limit.`);
-  if (worksheet.columnCount > effectiveLimits.maxColumns) throw new Error(`XLSX worksheet exceeds the ${effectiveLimits.maxColumns} column limit.`);
+  // Keep cells sparse until the worksheet dimensions have passed the limits.
+  const workbook = read(await readFile(filePath), { sheets: 0, dense: false, cellDates: true, nodim: true });
+  const sheetName = workbook.SheetNames[0];
+  const worksheet = sheetName === undefined ? undefined : workbook.Sheets[sheetName];
+  if (!worksheet) throw new Error("XLSX file does not contain a worksheet.");
+  if (!worksheet["!ref"]) return;
 
-  for (let rowNumber = 1; rowNumber <= worksheet.rowCount; rowNumber += 1) {
-    const row = worksheet.getRow(rowNumber);
-    if (row.cellCount > effectiveLimits.maxColumns) throw new Error(`XLSX row ${rowNumber} exceeds the ${effectiveLimits.maxColumns} column limit.`);
+  const { e: lastCell } = utils.decode_range(worksheet["!ref"]);
+  if (lastCell.r >= effectiveLimits.maxRows) throw new Error(`XLSX worksheet exceeds the ${effectiveLimits.maxRows} row limit.`);
+  if (lastCell.c >= effectiveLimits.maxColumns) throw new Error(`XLSX worksheet exceeds the ${effectiveLimits.maxColumns} column limit.`);
+
+  for (let row = 0; row <= lastCell.r; row += 1) {
     const values: string[] = [];
-    for (let column = 1; column <= worksheet.columnCount; column += 1) {
-      values.push(cellValueToString(row.getCell(column).value));
+    for (let column = 0; column <= lastCell.c; column += 1) {
+      const cell = worksheet[utils.encode_cell({ r: row, c: column })] as CellObject | undefined;
+      values.push(cellValueToString(cell));
     }
     yield values;
   }
@@ -85,27 +86,8 @@ function openZip(filePath: string): Promise<yauzl.ZipFile> {
   });
 }
 
-function cellValueToString(value: ExcelJS.CellValue): string {
-  if (value === null || value === undefined) {
-    return "";
-  }
-  if (value instanceof Date) {
-    return value.toISOString().slice(0, 10);
-  }
-  if (typeof value !== "object") {
-    return String(value);
-  }
-  if ("result" in value) {
-    return cellValueToString(value.result ?? "");
-  }
-  if ("richText" in value) {
-    return value.richText.map((part) => part.text).join("");
-  }
-  if ("text" in value) {
-    return value.text;
-  }
-  if ("error" in value) {
-    return value.error;
-  }
-  return String(value);
+function cellValueToString(cell: CellObject | undefined): string {
+  if (cell?.t === "e") return cell.w ?? "";
+  if (cell?.v instanceof Date) return cell.v.toISOString().slice(0, 10);
+  return cell?.v == null ? "" : String(cell.v);
 }

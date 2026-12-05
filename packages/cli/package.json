@@ -57,7 +57,7 @@
     "@opentrade-registry/core": "workspace:*",
     "@opentrade-registry/registry": "workspace:*",
     "@opentrade-registry/storage-sqlite": "workspace:*",
-    "zod": "^4.6.5"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "tsx": "^4.23.15"
