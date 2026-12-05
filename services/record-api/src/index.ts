@@ -1,7 +1,8 @@
-import { normalizeLicenseNumber, type NationwideBoardInventory } from "@opentrade-registry/core";
+import { normalizeLicenseNumber, type NationwideBoardInventory, type SourceRedistributionStatus } from "@opentrade-registry/core";
 import { ApiKeyError, type createDeveloperKeyService } from "./api-keys.js";
 import { AuthenticationError, type IdentityVerifier } from "./supabase-auth.js";
 import { getTrustedClientAddress } from "./client-address.js";
+import { projectPublicRecord } from "./public-record.js";
 
 export type StoredLicenseRecord = {
   id: string;
@@ -37,7 +38,6 @@ export type LicenseSearchQuery = {
 export type VerificationJob = {
   id: string;
   status: "pending" | "processing" | "completed" | "failed" | "cancelled";
-  result?: unknown;
 };
 
 export interface RecordRepository {
@@ -53,6 +53,7 @@ export type PublicSourceMetadata = {
   sourceUrl: string;
   officialLookupUrl?: string | null;
   verificationCaveats?: string[];
+  redistributionStatus?: SourceRedistributionStatus;
 };
 
 export type RecordApiOptions = {
@@ -72,6 +73,10 @@ export interface AnonymousRateLimiter {
 export function createRecordApi(options: RecordApiOptions): (request: Request) => Promise<Response> {
   const sources = new Map(options.sources.map((source) => [source.id, source]));
   const boards = new Map(options.boardInventory.boards.flatMap((board) => board.sourceIds.map((sourceId) => [sourceId, board] as const)));
+  const projectRecord = (stored: StoredLicenseRecord) => {
+    const source = sources.get(stored.sourceId);
+    return source ? projectPublicRecord(stored, source) : null;
+  };
 
   return async (request) => {
     try {
@@ -100,10 +105,13 @@ export function createRecordApi(options: RecordApiOptions): (request: Request) =
       }
 
       if (request.method === "GET" && url.pathname === "/api/v2/licenses/search") {
-        const rateLimitHeaders = await authorizeSearch(request, options);
+        const rateLimitHeaders = await authorizeRecordRequest(request, options);
         const query = parseSearchQuery(url.searchParams);
-        const result = await options.repository.searchLicenses(query);
-        return response({ apiVersion: "2.0", ...result }, 200, request, options.allowedOrigins, "public, max-age=60", rateLimitHeaders);
+        const { records, nextCursor } = await options.repository.searchLicenses(query);
+        const publicRecords = records.map(projectRecord).filter((record) => record !== null)
+          .filter((record) => (!query.businessName || record.businessName !== null) &&
+            (!query.trade || record.tradeCategories.some((trade) => trade === query.trade)));
+        return response({ apiVersion: "2.0", records: publicRecords, nextCursor }, 200, request, options.allowedOrigins, "private, no-store", rateLimitHeaders);
       }
 
       if (url.pathname === "/api/v2/developer/keys" && ["GET", "POST"].includes(request.method)) {
@@ -125,55 +133,64 @@ export function createRecordApi(options: RecordApiOptions): (request: Request) =
 
       const licenseId = matchPath(url.pathname, "/api/v2/licenses/");
       if (request.method === "GET" && licenseId) {
-        const record = await options.repository.getLicense(licenseId);
-        if (!record) return errorResponse("not_found", "No published record was found for this ID.", 404, request, options.allowedOrigins);
-        return response({ apiVersion: "2.0", record }, 200, request, options.allowedOrigins, "public, max-age=60");
+        const rateLimitHeaders = await authorizeRecordRequest(request, options);
+        const storedRecord = await options.repository.getLicense(licenseId);
+        const record = storedRecord && projectRecord(storedRecord);
+        if (!record) return errorResponse("not_found", "No published record was found for this ID.", 404, request, options.allowedOrigins, rateLimitHeaders);
+        return response({ apiVersion: "2.0", record }, 200, request, options.allowedOrigins, "private, no-store", rateLimitHeaders);
       }
 
       if (request.method === "POST" && url.pathname === "/api/v2/verifications") {
+        const rateLimitHeaders = await authorizeRecordRequest(request, options);
+        const verificationResponse = (body: unknown) =>
+          response(body, 200, request, options.allowedOrigins, "private, no-store", rateLimitHeaders);
         const input = await parseVerificationInput(request);
         const source = sources.get(input.sourceId);
-        if (!source) return errorResponse("unknown_source", "The requested source is not registered.", 404, request, options.allowedOrigins);
-        const matches = await options.repository.searchLicenses({ licenseNumber: input.licenseNumber, sourceId: input.sourceId, limit: 2 });
-        if (matches.records.length === 1) {
-          return response({ apiVersion: "2.0", result: "indexed_match", checkedAt: new Date().toISOString(), record: matches.records[0] }, 200, request, options.allowedOrigins);
+        if (!source) return errorResponse("unknown_source", "The requested source is not registered.", 404, request, options.allowedOrigins, rateLimitHeaders);
+        const { records } = await options.repository.searchLicenses({ licenseNumber: input.licenseNumber, sourceId: input.sourceId, limit: 2 });
+        const matches = records.map(projectRecord).filter((record) => record !== null);
+        const checkedAt = new Date().toISOString();
+        if (matches.length === 1) {
+          return verificationResponse({ apiVersion: "2.0", result: "indexed_match", checkedAt, record: matches[0] });
         }
-        if (matches.records.length > 1) {
-          return response({ apiVersion: "2.0", result: "ambiguous", checkedAt: new Date().toISOString(), records: matches.records }, 200, request, options.allowedOrigins);
+        if (matches.length > 1) {
+          return verificationResponse({ apiVersion: "2.0", result: "ambiguous", checkedAt, records: matches });
         }
         const accessPath = boards.get(input.sourceId)?.accessPath ?? "blocked";
         if (accessPath === "browser_lookup") {
           const job = await options.repository.enqueueVerification(input);
-          return response({ apiVersion: "2.0", result: "pending", jobId: job.id, checkedAt: new Date().toISOString() }, 200, request, options.allowedOrigins);
+          return verificationResponse({ apiVersion: "2.0", result: "pending", jobId: job.id, checkedAt });
         }
         if (accessPath === "manual_handoff") {
-          return response({
+          return verificationResponse({
             apiVersion: "2.0",
             result: "manual_required",
-            checkedAt: new Date().toISOString(),
+            checkedAt,
             manualHandoff: {
               url: source.officialLookupUrl ?? source.sourceUrl,
               instructions: ["Use the official lookup and retain the checked time, result, and source caveats."],
             },
-          }, 200, request, options.allowedOrigins);
+          });
         }
         if (accessPath === "blocked" || accessPath === "deprecated") {
-          return response({ apiVersion: "2.0", result: "source_unavailable", checkedAt: new Date().toISOString(), reasons: ["The source is not available for automated verification."] }, 200, request, options.allowedOrigins);
+          return verificationResponse({ apiVersion: "2.0", result: "source_unavailable", checkedAt, reasons: ["The source is not available for automated verification."] });
         }
-        return response({
+        return verificationResponse({
           apiVersion: "2.0",
           result: "not_found",
-          checkedAt: new Date().toISOString(),
+          checkedAt,
           reasons: ["No matching record was found in this source as of the checked time."],
           caveats: source.verificationCaveats ?? [],
-        }, 200, request, options.allowedOrigins);
+        });
       }
 
       const verificationJobId = matchPath(url.pathname, "/api/v2/verifications/");
       if (request.method === "GET" && verificationJobId) {
+        const rateLimitHeaders = await authorizeRecordRequest(request, options);
         const job = await options.repository.getVerificationJob(verificationJobId);
-        if (!job) return errorResponse("not_found", "No verification job was found for this ID.", 404, request, options.allowedOrigins);
-        return response({ apiVersion: "2.0", job }, 200, request, options.allowedOrigins, "private, no-store");
+        if (!job) return errorResponse("not_found", "No verification job was found for this ID.", 404, request, options.allowedOrigins, rateLimitHeaders);
+        // Worker results are internal payloads, without a public publication contract.
+        return response({ apiVersion: "2.0", job: { id: job.id, status: job.status } }, 200, request, options.allowedOrigins, "private, no-store", rateLimitHeaders);
       }
 
       return errorResponse("not_found", "Route not found.", 404, request, options.allowedOrigins);
@@ -239,8 +256,8 @@ function response(body: unknown, status: number, request: Request, allowedOrigin
   return new Response(JSON.stringify(body), { status, headers });
 }
 
-function errorResponse(code: string, message: string, status: number, request: Request, allowedOrigins?: string[]): Response {
-  return response({ apiVersion: "2.0", error: { code, message } }, status, request, allowedOrigins);
+function errorResponse(code: string, message: string, status: number, request: Request, allowedOrigins?: string[], extraHeaders?: Record<string, string>): Response {
+  return response({ apiVersion: "2.0", error: { code, message } }, status, request, allowedOrigins, "no-store", extraHeaders);
 }
 
 function matchPath(pathname: string, prefix: string): string | null {
@@ -278,7 +295,7 @@ async function parseKeyName(request: Request): Promise<string> {
   return name;
 }
 
-async function authorizeSearch(request: Request, options: RecordApiOptions): Promise<Record<string, string>> {
+async function authorizeRecordRequest(request: Request, options: RecordApiOptions): Promise<Record<string, string>> {
   const rawKey = clean(request.headers.get("x-api-key"));
   if (rawKey) {
     if (!options.developerKeyService) throw new ApiKeyError("invalid_api_key", "Invalid API key.");
@@ -296,5 +313,5 @@ async function authorizeSearch(request: Request, options: RecordApiOptions): Pro
 }
 
 class AnonymousRateLimitError extends Error {
-  constructor(readonly resetAt: number) { super("Anonymous search rate limit exceeded."); }
+  constructor(readonly resetAt: number) { super("Anonymous record request rate limit exceeded."); }
 }

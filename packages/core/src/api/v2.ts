@@ -95,7 +95,6 @@ export const recordApiVerificationResponseV2Schema = z.discriminatedUnion("resul
 export const recordApiVerificationJobV2Schema = z.object({
   id: z.string().min(1),
   status: z.enum(["pending", "processing", "completed", "failed", "cancelled"]),
-  result: z.unknown().optional(),
 });
 
 export const recordApiVerificationJobResponseV2Schema = z.object({

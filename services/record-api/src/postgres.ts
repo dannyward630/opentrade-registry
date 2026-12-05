@@ -9,19 +9,29 @@ export interface SqlClient {
   query(sql: string, values?: readonly unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
 }
 
+const publicationFilters = [
+  "current.publication_disposition = 'allowed'",
+  "current.canonical_record #>> '{publication,disposition}' = 'allowed'",
+  "current.canonical_record #>> '{source,redistributionStatus}' = 'allowed'",
+];
+
 export function createPostgresRecordRepository(client: SqlClient): RecordRepository {
   return {
     async searchLicenses(query) {
       const values: unknown[] = [];
-      const where = ["current.publication_disposition = 'allowed'"];
+      const where = [...publicationFilters];
       add(where, values, "current.license_number_normalized", "=", query.licenseNumber);
       add(where, values, "current.business_name", "ilike", query.businessName ? `%${escapeLike(query.businessName)}%` : undefined);
+      if (query.businessName) {
+        where.push("not coalesce(current.canonical_record #> '{sensitivity,redactedFields}' ?| array['identity', 'identity.businessName'], false)");
+      }
       add(where, values, "current.jurisdiction_state", "=", query.state);
       add(where, values, "current.source_id", "=", query.sourceId);
       add(where, values, "current.normalized_status", "=", query.status);
       if (query.trade) {
         values.push(query.trade);
         where.push(`$${values.length} = any(current.trade_categories)`);
+        where.push("not coalesce(current.canonical_record #> '{sensitivity,redactedFields}' ?| array['license', 'license.tradeCategories'], false)");
       }
       if (query.cursor) {
         values.push(decodeCursor(query.cursor));
@@ -89,7 +99,7 @@ export function createPostgresRecordRepository(client: SqlClient): RecordReposit
         join opentrade.record_versions version on version.id = current.record_version_id
         join opentrade.source_snapshots snapshot on snapshot.id = version.source_snapshot_id
         where current.public_id = $1::uuid
-          and current.publication_disposition = 'allowed'
+          and ${publicationFilters.join(" and ")}
         limit 1
       `, [id]);
       return result.rows[0] ? mapRecord(result.rows[0]) : null;
@@ -106,7 +116,7 @@ export function createPostgresRecordRepository(client: SqlClient): RecordReposit
 
     async getVerificationJob(id) {
       const result = await client.query(`
-        select public_id::text as id, status, result
+        select public_id::text as id, status
         from opentrade.worker_jobs
         where public_id = $1::uuid and kind = 'verify_license'
         limit 1
@@ -119,7 +129,7 @@ export function createPostgresRecordRepository(client: SqlClient): RecordReposit
 function add(where: string[], values: unknown[], column: string, operator: "=" | "ilike", value: string | undefined): void {
   if (value === undefined) return;
   values.push(value);
-  where.push(`${column} ${operator} $${values.length}${operator === "ilike" ? " escape '\\\\'" : ""}`);
+  where.push(`${column} ${operator} $${values.length}${operator === "ilike" ? " escape '!'" : ""}`);
 }
 
 function mapRecord(row: Record<string, unknown>): StoredLicenseRecord {
@@ -146,11 +156,11 @@ function mapRecord(row: Record<string, unknown>): StoredLicenseRecord {
 
 function mapJob(row: Record<string, unknown> | undefined): VerificationJob {
   if (!row) throw new Error("Database did not return the verification job.");
-  return { id: String(row.id), status: row.status as VerificationJob["status"], result: row.result };
+  return { id: String(row.id), status: row.status as VerificationJob["status"] };
 }
 
 function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
+  return value.replace(/[!%_]/g, (character) => `!${character}`);
 }
 
 function encodeCursor(id: number): string {

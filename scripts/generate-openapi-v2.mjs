@@ -37,18 +37,17 @@ const document = {
     "/api/v2/sources": { get: operation("List registered sources", "SourceListResponse") },
     "/api/v2/licenses/search": {
       get: {
-        ...operation("Search publication-approved license records", "SearchResponse"),
+        ...budgetedRecordOperation("Search publication-approved license records", "SearchResponse"),
         parameters: [
           query("license"), query("business"), query("state"), query("source"), query("status"), query("trade"), query("cursor"),
           { ...query("limit"), schema: { type: "integer", minimum: 1, maximum: 100, default: 25 } },
         ],
-        security: [{ ApiKey: [] }, {}],
       },
     },
-    "/api/v2/licenses/{id}": { get: { ...operation("Get one publication-approved record", "LicenseResponse"), parameters: [path("id")] } },
+    "/api/v2/licenses/{id}": { get: { ...budgetedRecordOperation("Get one publication-approved record", "LicenseResponse"), parameters: [path("id")] } },
     "/api/v2/verifications": {
       post: {
-        ...operation("Verify a license against one registered source", "VerificationResponse"),
+        ...budgetedRecordOperation("Verify a license against one registered source", "VerificationResponse"),
         requestBody: jsonBody({
           type: "object",
           required: ["sourceId", "licenseNumber"],
@@ -57,7 +56,7 @@ const document = {
         }),
       },
     },
-    "/api/v2/verifications/{jobId}": { get: { ...operation("Get verification job state", "VerificationJobResponse"), parameters: [path("jobId")] } },
+    "/api/v2/verifications/{jobId}": { get: { ...budgetedRecordOperation("Get verification job state", "VerificationJobResponse"), parameters: [path("jobId")] } },
     "/api/v2/developer/keys": {
       get: { ...operation("List developer API-key metadata", "DeveloperKeyListResponse"), security: [{ SupabaseBearer: [] }] },
       post: {
@@ -112,6 +111,10 @@ function operation(summary, schemaName, successStatus = 200) {
       ...errorResponses(),
     },
   };
+}
+
+function budgetedRecordOperation(summary, schemaName) {
+  return { ...operation(summary, schemaName), security: [{ ApiKey: [] }, {}] };
 }
 
 function errorResponses() {
