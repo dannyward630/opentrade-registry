@@ -11,6 +11,7 @@ node packages/cli/dist/index.js roster check --roster examples/florida-roster/ro
 ```
 
 The command creates `florida-roster-demo/report.md` and `florida-roster-demo/evidence.json`. Use a fresh output directory when you repeat the run.
+The CLI attempts to remove partial output after a write failure so you can retry the same destination.
 
 - `CGC9000001` matches. The effective date and expiration date changed between the files.
 - `CCC9000002` appeared in the previous file and is absent from the current file. That observation does not establish what happened to the license.

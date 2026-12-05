@@ -134,11 +134,21 @@ export async function checkRoster(options: RosterOptions): Promise<void> {
     results,
   } as const;
   const out = resolve(options.out);
+  const evidenceText = JSON.stringify(evidence, null, 2) + "\n";
+  const reportText = renderReport(evidence);
   await mkdir(out, { mode: 0o700 });
-  await Promise.all([
-    writeFile(join(out, "evidence.json"), JSON.stringify(evidence, null, 2) + "\n", { flag: "wx", mode: 0o600 }),
-    writeFile(join(out, "report.md"), renderReport(evidence), { flag: "wx", mode: 0o600 }),
+  const evidencePath = join(out, "evidence.json");
+  const reportPath = join(out, "report.md");
+  const writes = await Promise.allSettled([
+    writeFile(evidencePath, evidenceText, { flag: "wx", mode: 0o600 }),
+    writeFile(reportPath, reportText, { flag: "wx", mode: 0o600 }),
   ]);
+  const failedWrite = writes.find((result) => result.status === "rejected");
+  if (failedWrite) {
+    await Promise.allSettled([rm(evidencePath, { force: true }), rm(reportPath, { force: true })]);
+    await rmdir(out).catch(() => {});
+    throw failedWrite.reason;
+  }
   console.log(out);
   if (!complete) process.exitCode = OPENTRADE_CLI_EXIT_CODES.sourceUnavailable;
 }

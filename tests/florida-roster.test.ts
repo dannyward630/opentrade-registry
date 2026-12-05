@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { isLaterRosterEvidence, rosterFreshness } from "../packages/cli/src/commands/roster.js";
 import { createCliInvocation } from "./helpers/cli-process.js";
@@ -40,6 +41,37 @@ describe("Florida roster publication evidence", () => {
 });
 
 describe("Florida roster CLI", () => {
+  it("removes partial report output after a write fails so the same destination can be retried", () => {
+    const folder = tempDirectory();
+    const preload = join(folder, "fail-report-write.mjs");
+    const out = join(folder, "report");
+    writeFileSync(preload, [
+      'import fs from "node:fs/promises";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      'const writeFile = fs.writeFile;',
+      'fs.writeFile = async (file, body, options) => {',
+      '  if (String(file).endsWith("report.md")) {',
+      '    await writeFile(file, "Incomplete report", options);',
+      '    throw new Error("Simulated report write failure.");',
+      '  }',
+      '  return writeFile(file, body, options);',
+      '};',
+      'syncBuiltinESMExports();',
+    ].join("\n"));
+    const invocation = createCliInvocation([
+      "roster", "check", "--roster", join(example, "roster.csv"), "--file", currentFile, "--out", out,
+    ]);
+    const failed = spawnSync(invocation.command, ["--import", pathToFileURL(preload).href, ...invocation.args], { encoding: "utf8", timeout: 25_000 });
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain("Simulated report write failure.");
+    expect(existsSync(out)).toBe(false);
+
+    const retried = spawnSync(invocation.command, invocation.args, { encoding: "utf8", timeout: 25_000 });
+    expect(retried.status).toBe(0);
+    expect(existsSync(join(out, "report.md"))).toBe(true);
+    expect(existsSync(join(out, "evidence.json"))).toBe(true);
+  }, 60_000);
+
   it("checks the roster once per snapshot and compares agency facts with checksummed evidence", () => {
     const { exitCode, evidence, report } = runRoster(currentFile, previousFile, [
       "--published-at", "2020-01-08T00:00:00Z", "--acquired-at", "2020-01-09T00:00:00Z",
