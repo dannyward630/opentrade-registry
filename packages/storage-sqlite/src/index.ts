@@ -10,7 +10,7 @@ import {
   type TradeLicenseVerificationResult,
 } from "@opentrade-registry/core";
 
-export const SQLITE_SCHEMA_VERSION = 4;
+export const SQLITE_SCHEMA_VERSION = 5;
 
 export const SQLITE_IMPORT_RUN_TABLE = "opentrade_import_runs";
 export const SQLITE_LICENSE_RECORD_TABLE = "opentrade_license_records";
@@ -50,6 +50,8 @@ create table if not exists ${SQLITE_IMPORT_RUN_TABLE} (
   source_id text not null,
   source_url text not null,
   source_sha256 text,
+  fetched_at text,
+  source_last_modified_at text,
   status text not null default 'running',
   started_at text not null,
   finished_at text,
@@ -175,6 +177,8 @@ export type SqliteImportRun = {
   sourceId: string;
   sourceUrl: string;
   sourceSha256: string | null;
+  fetchedAt?: string;
+  sourceLastModifiedAt?: string | null;
   status: ImportRunStatus;
   startedAt: string;
   finishedAt: string | null;
@@ -186,7 +190,10 @@ export type SqliteImportRun = {
   errorCount: number;
 };
 
-export type StartImportRunInput = Pick<SqliteImportRun, "id" | "sourceId" | "sourceUrl" | "startedAt"> & {
+export type StartImportRunInput = Pick<
+  SqliteImportRun,
+  "id" | "sourceId" | "sourceUrl" | "startedAt" | "fetchedAt" | "sourceLastModifiedAt"
+> & {
   sourceSha256?: string | null;
 };
 
@@ -246,12 +253,16 @@ export class OpenTradeSqliteCache {
         this.database.run(SQLITE_SCHEMA_SQL);
         addColumnIfMissing(this.database, SQLITE_LICENSE_RECORD_TABLE, "retained_until", "text");
         addColumnIfMissing(this.database, SQLITE_LICENSE_RECORD_TABLE, "redacted_at", "text");
+        addColumnIfMissing(this.database, SQLITE_IMPORT_RUN_TABLE, "fetched_at", "text");
+        addColumnIfMissing(this.database, SQLITE_IMPORT_RUN_TABLE, "source_last_modified_at", "text");
         this.database.run("delete from opentrade_schema_version");
         this.database.run("insert into opentrade_schema_version(version) values (?)", [SQLITE_SCHEMA_VERSION]);
-      } else if (current === 1 || current === 2 || current === 3) {
+      } else if (current >= 1 && current < SQLITE_SCHEMA_VERSION) {
         addColumnIfMissing(this.database, SQLITE_LICENSE_RECORD_TABLE, "retained_until", "text");
         addColumnIfMissing(this.database, SQLITE_LICENSE_RECORD_TABLE, "redacted_at", "text");
         addColumnIfMissing(this.database, SQLITE_IMPORT_RUN_TABLE, "source_sha256", "text");
+        addColumnIfMissing(this.database, SQLITE_IMPORT_RUN_TABLE, "fetched_at", "text");
+        addColumnIfMissing(this.database, SQLITE_IMPORT_RUN_TABLE, "source_last_modified_at", "text");
         addColumnIfMissing(this.database, SQLITE_IMPORT_RUN_TABLE, "status", "text not null default 'running'");
         addColumnIfMissing(this.database, SQLITE_IMPORT_RUN_TABLE, "last_processed_row", "integer not null default 0");
         addColumnIfMissing(this.database, SQLITE_IMPORT_RUN_TABLE, "duplicate_count", "integer not null default 0");
@@ -310,13 +321,15 @@ export class OpenTradeSqliteCache {
   startImportRun(input: StartImportRunInput): void {
     this.database.run(
       `insert into ${SQLITE_IMPORT_RUN_TABLE} (
-        id, source_id, source_url, source_sha256, status, started_at, finished_at,
+        id, source_id, source_url, source_sha256, fetched_at, source_last_modified_at, status, started_at, finished_at,
         last_processed_row, raw_count, normalized_count, duplicate_count, warning_count, error_count
-      ) values (?, ?, ?, ?, 'running', ?, null, 0, 0, 0, 0, 0, 0)
+      ) values (?, ?, ?, ?, ?, ?, 'running', ?, null, 0, 0, 0, 0, 0, 0)
       on conflict(id) do update set
         source_id = excluded.source_id,
         source_url = excluded.source_url,
         source_sha256 = excluded.source_sha256,
+        fetched_at = excluded.fetched_at,
+        source_last_modified_at = excluded.source_last_modified_at,
         status = 'running',
         started_at = excluded.started_at,
         finished_at = null,
@@ -326,7 +339,15 @@ export class OpenTradeSqliteCache {
         duplicate_count = 0,
         warning_count = 0,
         error_count = 0`,
-      [input.id, input.sourceId, input.sourceUrl, input.sourceSha256 ?? null, input.startedAt],
+      [
+        input.id,
+        input.sourceId,
+        input.sourceUrl,
+        input.sourceSha256 ?? null,
+        input.fetchedAt ?? null,
+        input.sourceLastModifiedAt ?? null,
+        input.startedAt,
+      ],
     );
     this.#dirty = true;
   }
@@ -373,6 +394,8 @@ export class OpenTradeSqliteCache {
       sourceId: String(row.source_id),
       sourceUrl: String(row.source_url),
       sourceSha256: row.source_sha256 == null ? null : String(row.source_sha256),
+      ...(row.fetched_at == null ? {} : { fetchedAt: String(row.fetched_at) }),
+      ...(row.source_last_modified_at == null ? {} : { sourceLastModifiedAt: String(row.source_last_modified_at) }),
       status: String(row.status) as ImportRunStatus,
       startedAt: String(row.started_at),
       finishedAt: row.finished_at == null ? null : String(row.finished_at),

@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SOURCE_RESEARCH_OUTCOMES } from "@opentrade-registry/core";
+import { checkRoster } from "./commands/roster.js";
 import { listSources, showSource, showSourceCoverage, showSourceReadiness, type SourceListOptions } from "./commands/sources.js";
 import { syncSource } from "./commands/sync.js";
 import { validateSources } from "./commands/validate.js";
@@ -101,6 +102,37 @@ async function main() {
       sourceLastModifiedAt: stringFlag(parsed, "source-last-modified"),
       license: stringFlag(parsed, "license"),
       json,
+    });
+    return;
+  }
+
+  if (command === "roster" && subcommand === "check") {
+    const allowedFlags = ["roster", "source", "file", "published-at", "acquired-at", "previous-file", "previous-published-at", "previous-acquired-at", "as-of", "out"];
+    const unknownFlag = Object.keys(parsed.flags).find((flag) => !allowedFlags.includes(flag));
+    if (unknownFlag || parsed.positional.length > 2) {
+      throw Object.assign(new Error("Unexpected roster argument. Run opentrade help."), { exitCode: EXIT_INVALID_INPUT });
+    }
+    for (const flag of allowedFlags) {
+      if (parsed.flags[flag] === true) {
+        throw Object.assign(new Error("Missing value for --" + flag + "."), { exitCode: EXIT_INVALID_INPUT });
+      }
+    }
+    const roster = stringFlag(parsed, "roster");
+    const file = stringFlag(parsed, "file");
+    const out = stringFlag(parsed, "out");
+    const previousFile = stringFlag(parsed, "previous-file");
+    const previousPublishedAt = stringFlag(parsed, "previous-published-at");
+    const previousAcquiredAt = stringFlag(parsed, "previous-acquired-at");
+    if (!roster || !file || !out || (!previousFile && (previousPublishedAt || previousAcquiredAt))) {
+      throw Object.assign(new Error("Roster check requires --roster, --file, and --out. Use --previous-file to supply a previous observation."), { exitCode: EXIT_INVALID_INPUT });
+    }
+    await checkRoster({
+      roster,
+      source: stringFlag(parsed, "source"),
+      file: { path: file, publishedAt: stringFlag(parsed, "published-at"), acquiredAt: stringFlag(parsed, "acquired-at") },
+      previous: previousFile ? { path: previousFile, publishedAt: previousPublishedAt, acquiredAt: previousAcquiredAt } : undefined,
+      out,
+      asOf: stringFlag(parsed, "as-of"),
     });
     return;
   }
@@ -207,6 +239,9 @@ Commands:
   opentrade verify --source <sourceId> --file <path> --license <licenseNumber> [--json]
   opentrade verify --source <sourceId> --cache <path> --license <licenseNumber> [--json]
   opentrade verify --source <sourceId> --allow-network [--url <sourceUrl>] --license <licenseNumber> [--json]
+  opentrade roster check --roster <roster.csv> --file <dbpr.csv> --out <new-directory>
+    [--source <06|08|sourceId>] [--published-at <date-or-UTC>] [--acquired-at <UTC>] [--as-of <UTC>]
+    [--previous-file <path> [--previous-published-at <date-or-UTC>] [--previous-acquired-at <UTC>]]
 
 Use "sources show" before syncing or verifying a source to review coverage, caveats, adapter maturity, and data-use notes.
 `);

@@ -51,6 +51,7 @@ export async function expectAdapterConforms(input: AdapterConformanceCase): Prom
     expect(normalized.source.sourceUrl).toBe(metadata.sourceUrl);
     expect(normalized.source.sourceType).toBe(metadata.sourceType);
     expect(normalized.source.fetchedAt).toBe(rawRecord.fetchedAt);
+    expect(normalized.status.evaluatedAt).toBe(rawRecord.fetchedAt);
     expect(normalized.source.sourceLastModifiedAt ?? null).toBe(rawRecord.sourceLastModifiedAt ?? null);
     expect(normalized.source.redistributionStatus).toBe(metadata.redistributionStatus);
     expect(normalized.source.caveats?.length).toBeGreaterThan(0);

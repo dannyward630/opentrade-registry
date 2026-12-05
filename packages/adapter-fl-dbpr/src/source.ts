@@ -1,4 +1,4 @@
-import type { CanonicalTradeLicenseRecord, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import type { CanonicalTradeLicenseRecord, NormalizeRecordOptions, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber } from "@opentrade-registry/core";
 import {
   FL_DBPR_ASBESTOS_SOURCE_ENTRY,
@@ -41,25 +41,31 @@ function createFloridaDbprAdapter(sourceEntry: typeof FL_DBPR_SOURCE_ENTRY): Tra
         onError: options.onError,
       });
     },
-    async normalize(raw) {
-      return normalizeFloridaDbprRecord(raw, sourceEntry);
+    async normalize(raw, options) {
+      return normalizeFloridaDbprRecord(raw, sourceEntry, options);
     },
   };
 }
 
-export function normalizeFloridaDbprConstructionRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
-  return normalizeFloridaDbprRecord(raw, FL_DBPR_SOURCE_ENTRY);
+export function normalizeFloridaDbprConstructionRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  return normalizeFloridaDbprRecord(raw, FL_DBPR_SOURCE_ENTRY, options);
 }
 
 function normalizeFloridaDbprRecord(
   raw: RawSourceRecord,
   sourceEntry: typeof FL_DBPR_SOURCE_ENTRY,
+  options?: NormalizeRecordOptions,
 ): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as DbprConstructionRow;
   const status = normalizeDbprStatus({
     primaryStatusCode: row.primaryStatusCode,
     secondaryStatusCode: row.secondaryStatusCode,
     expirationDate: row.expirationDate,
+    evaluatedAt,
   });
   const typeCode = row.classCode ? `${row.occupationCode}:${row.classCode}` : row.occupationCode;
   const classificationCodes = [row.occupationCode, row.classCode].filter((value): value is string => Boolean(value));
@@ -108,6 +114,7 @@ function normalizeFloridaDbprRecord(
       secondaryRawStatusCode: row.secondaryStatusCode,
       secondaryRawStatusLabel: row.secondaryStatusLabel,
       normalized: status.normalized,
+      evaluatedAt,
       isCurrent: status.isCurrent,
     },
     dates: {

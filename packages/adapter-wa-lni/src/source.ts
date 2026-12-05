@@ -1,4 +1,4 @@
-import type { CanonicalTradeLicenseRecord, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import type { CanonicalTradeLicenseRecord, NormalizeRecordOptions, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber } from "@opentrade-registry/core";
 import { WA_LNI_CONTRACTORS_SOURCE_ID, WA_LNI_CONTRACTORS_SOURCE_URL, WA_LNI_SOURCE_ENTRY } from "./constants.js";
 import type { WashingtonLniRow } from "./map.js";
@@ -33,14 +33,18 @@ export const washingtonLniContractorsAdapter: TradeLicenseSourceAdapter = {
       onError: options.onError,
     });
   },
-  async normalize(raw) {
-    return normalizeWashingtonLniRecord(raw);
+  async normalize(raw, options) {
+    return normalizeWashingtonLniRecord(raw, options);
   },
 };
 
-export function normalizeWashingtonLniRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
+export function normalizeWashingtonLniRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as WashingtonLniRow;
-  const status = normalizeWashingtonLniStatus(row);
+  const status = normalizeWashingtonLniStatus(row, evaluatedAt);
   const classifications = [
     [row.specialtyCode1, row.specialtyLabel1],
     [row.specialtyCode2, row.specialtyLabel2],
@@ -82,6 +86,7 @@ export function normalizeWashingtonLniRecord(raw: RawSourceRecord): CanonicalTra
       rawStatusCode: row.statusCode,
       rawStatusLabel: row.statusLabel,
       normalized: status.normalized,
+      evaluatedAt,
       isCurrent: status.isCurrent,
     },
     dates: {

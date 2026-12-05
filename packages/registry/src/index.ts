@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import {
   normalizeLicenseNumber,
   parseCanonicalTradeLicenseRecord,
+  utcDateTimeSchema,
   type AdapterError,
   type AdapterWarning,
   type CanonicalTradeLicenseRecord,
@@ -44,12 +45,14 @@ export type RegistrySyncResult = {
   errors: AdapterError[];
   records?: CanonicalTradeLicenseRecord[];
   importRun?: SqliteImportRun;
+  sourceSha256?: string;
 };
 
 export type RegistrySyncOptions = {
   sourceId: string;
   input: Exclude<RegistryInput, { mode: "cache" }>;
   strict?: boolean;
+  rejectSchemaDrift?: boolean;
   collectRecords?: boolean;
   cache?: OpenTradeSqliteCache;
   importRunId?: string;
@@ -90,6 +93,7 @@ export class OpenTradeRegistry {
     const records: CanonicalTradeLicenseRecord[] = [];
     let cleanupDownload: (() => Promise<void>) | undefined;
     let cacheTransactionActive = false;
+    let sourceSha256: string | undefined;
     let activeImportRunId: string | undefined;
     let lastProcessedRow = 0;
     let recordsSinceCheckpoint = 0;
@@ -100,7 +104,11 @@ export class OpenTradeRegistry {
       if (!Number.isInteger(checkpointInterval) || checkpointInterval < 1) throw new Error("checkpointInterval must be a positive integer.");
 
       const resolvedInput = await resolveStreamInput(metadata, options.input, options.signal, (value) => { cleanupDownload = value.cleanup; });
-      const streamOptions = resolvedInput.streamOptions;
+      sourceSha256 = resolvedInput.sha256;
+      const streamOptions = {
+        ...resolvedInput.streamOptions,
+        fetchedAt: utcDateTimeSchema.parse(resolvedInput.streamOptions.fetchedAt ?? new Date().toISOString()),
+      };
       if (options.cache) {
         if (options.resumeFromRunId) {
           const previous = options.cache.getImportRun(options.resumeFromRunId);
@@ -108,6 +116,16 @@ export class OpenTradeRegistry {
           if (!options.resumable || previous.status !== "interrupted") throw new Error(`Import run ${previous.id} is not resumable.`);
           if (previous.sourceId !== options.sourceId) throw new Error(`Import run ${previous.id} belongs to ${previous.sourceId}.`);
           if (previous.sourceSha256 !== resolvedInput.sha256) throw new Error("Import source checksum does not match the interrupted run.");
+          if (previous.fetchedAt) {
+            streamOptions.sourceUrl = previous.sourceUrl;
+            streamOptions.fetchedAt = previous.fetchedAt;
+            streamOptions.sourceLastModifiedAt = previous.sourceLastModifiedAt ?? null;
+          } else {
+            warnings.push({
+              code: "previous_acquisition_time_unknown",
+              message: "The interrupted cache run did not record acquisition time. Remaining rows use the acquisition time of this attempt.",
+            });
+          }
           activeImportRunId = previous.id;
           lastProcessedRow = previous.lastProcessedRow;
           stats.startedAt = previous.startedAt;
@@ -124,6 +142,8 @@ export class OpenTradeRegistry {
             sourceId: options.sourceId,
             sourceUrl: streamOptions.sourceUrl ?? metadata.sourceUrl,
             sourceSha256: resolvedInput.sha256,
+            fetchedAt: streamOptions.fetchedAt,
+            sourceLastModifiedAt: streamOptions.sourceLastModifiedAt,
             startedAt,
           });
         }
@@ -135,11 +155,12 @@ export class OpenTradeRegistry {
       const onStreamError = (error: AdapterError) => {
         lastProcessedRow = Math.max(lastProcessedRow, error.rowNumber ?? 0);
         errors.push(error);
-        if (options.strict) throw new Error(error.message);
+        if (options.strict || (options.rejectSchemaDrift && error.schemaDrift)) throw new Error(error.message);
       };
       for await (const raw of adapter.streamRawRecords({ ...streamOptions, signal: options.signal, strict: options.strict, startAfterRow: lastProcessedRow, onError: onStreamError })) {
         options.signal?.throwIfAborted();
         lastProcessedRow = Math.max(lastProcessedRow, raw.rowNumber ?? 0);
+        if (options.rejectSchemaDrift && raw.schemaDrift) throw new Error(raw.schemaDrift);
         stats.rawRecordCount += 1;
         warnings.push(...(raw.warnings ?? []));
         if (seenFingerprints.has(raw.fingerprint)) {
@@ -193,7 +214,7 @@ export class OpenTradeRegistry {
         options.cache.finishImportRun(activeImportRunId!, { status: "completed", finishedAt: stats.finishedAt });
       }
       await options.cache?.save();
-      return { status: "completed", sourceId: options.sourceId, adapterMaturity: metadata.adapterMaturity, stats, warnings, errors, records: options.collectRecords ? records : undefined, importRun: activeImportRunId ? options.cache?.getImportRun(activeImportRunId) ?? undefined : undefined };
+      return { status: "completed", sourceId: options.sourceId, adapterMaturity: metadata.adapterMaturity, stats, warnings, errors, records: options.collectRecords ? records : undefined, importRun: activeImportRunId ? options.cache?.getImportRun(activeImportRunId) ?? undefined : undefined, sourceSha256 };
     } catch (error) {
       if (cacheTransactionActive) {
         if (options.resumable && options.signal?.aborted) options.cache?.commitImport();
@@ -209,7 +230,7 @@ export class OpenTradeRegistry {
         options.cache.finishImportRun(activeImportRunId, { status: options.signal?.aborted && options.resumable ? "interrupted" : "failed", finishedAt: stats.finishedAt });
         await options.cache.save();
       }
-      return { status: "failed", sourceId: options.sourceId, adapterMaturity: metadata.adapterMaturity, stats, warnings, errors, records: options.collectRecords ? records : undefined, importRun: activeImportRunId ? options.cache?.getImportRun(activeImportRunId) ?? undefined : undefined };
+      return { status: "failed", sourceId: options.sourceId, adapterMaturity: metadata.adapterMaturity, stats, warnings, errors, records: options.collectRecords ? records : undefined, importRun: activeImportRunId ? options.cache?.getImportRun(activeImportRunId) ?? undefined : undefined, sourceSha256 };
     } finally {
       await cleanupDownload?.();
     }

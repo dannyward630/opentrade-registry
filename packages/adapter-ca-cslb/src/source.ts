@@ -1,4 +1,4 @@
-import type { CanonicalTradeLicenseRecord, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import type { CanonicalTradeLicenseRecord, NormalizeRecordOptions, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber } from "@opentrade-registry/core";
 import { CA_CSLB_CONTRACTORS_SOURCE_ID, CA_CSLB_CONTRACTORS_SOURCE_URL, CA_CSLB_SOURCE_ENTRY } from "./constants.js";
 import type { CaliforniaCslbRow } from "./map.js";
@@ -33,14 +33,18 @@ export const californiaCslbContractorsAdapter: TradeLicenseSourceAdapter = {
       onError: options.onError,
     });
   },
-  async normalize(raw) {
-    return normalizeCaliforniaCslbRecord(raw);
+  async normalize(raw, options) {
+    return normalizeCaliforniaCslbRecord(raw, options);
   },
 };
 
-export function normalizeCaliforniaCslbRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
+export function normalizeCaliforniaCslbRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as CaliforniaCslbRow;
-  const status = normalizeCaliforniaCslbStatus(row);
+  const status = normalizeCaliforniaCslbStatus(row, evaluatedAt);
   const record: CanonicalTradeLicenseRecord = {
     sourceId: CA_CSLB_CONTRACTORS_SOURCE_ID,
     jurisdiction: {
@@ -79,6 +83,7 @@ export function normalizeCaliforniaCslbRecord(raw: RawSourceRecord): CanonicalTr
     status: {
       rawStatusLabel: row.status,
       normalized: status.normalized,
+      evaluatedAt,
       isCurrent: status.isCurrent,
     },
     dates: {

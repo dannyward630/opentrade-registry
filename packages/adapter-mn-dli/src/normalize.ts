@@ -1,7 +1,10 @@
-import type { AdapterWarning, NormalizedLicenseStatus, TradeCategory } from "@opentrade-registry/core";
+import { hasUtcExpirationPassed, type AdapterWarning, type NormalizedLicenseStatus, type TradeCategory } from "@opentrade-registry/core";
 import type { MinnesotaDliRow } from "./map.js";
 
-export function normalizeMinnesotaDliStatus(row: Pick<MinnesotaDliRow, "status" | "expirationDate">): {
+export function normalizeMinnesotaDliStatus(
+  row: Pick<MinnesotaDliRow, "status" | "expirationDate">,
+  evaluatedAt: string | null = new Date().toISOString(),
+): {
   normalized: NormalizedLicenseStatus;
   isCurrent: boolean | null;
 } {
@@ -20,19 +23,9 @@ export function normalizeMinnesotaDliStatus(row: Pick<MinnesotaDliRow, "status" 
   }
 
   if (status.includes("issued") || status.includes("active")) {
-    if (!row.expirationDate) {
-      return { normalized: "active", isCurrent: true };
-    }
-
-    const expiration = new Date(row.expirationDate);
-    if (Number.isNaN(expiration.getTime())) {
-      return { normalized: "active", isCurrent: true };
-    }
-
-    const now = new Date();
-    const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-    const expirationUtc = Date.UTC(expiration.getUTCFullYear(), expiration.getUTCMonth(), expiration.getUTCDate());
-    return expirationUtc < todayUtc ? { normalized: "expired", isCurrent: false } : { normalized: "active", isCurrent: true };
+    return hasUtcExpirationPassed(row.expirationDate, evaluatedAt)
+      ? { normalized: "expired", isCurrent: false }
+      : { normalized: "active", isCurrent: true };
   }
 
   if (status.includes("pending")) {

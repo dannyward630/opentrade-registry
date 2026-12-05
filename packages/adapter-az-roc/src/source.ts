@@ -1,4 +1,4 @@
-import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber, type CanonicalTradeLicenseRecord, type RawSourceRecord, type SourceAvailability, type TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber, type CanonicalTradeLicenseRecord, type NormalizeRecordOptions, type RawSourceRecord, type SourceAvailability, type TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { AZ_ROC_CONTRACTORS_SOURCE_ID, AZ_ROC_CONTRACTORS_SOURCE_URL, AZ_ROC_SOURCE_ENTRY } from "./constants.js";
 import type { ArizonaRocRow } from "./map.js";
 import { mapArizonaRocTradeCategories, normalizeArizonaRocStatus } from "./normalize.js";
@@ -12,12 +12,16 @@ export const arizonaRocContractorsAdapter: TradeLicenseSourceAdapter = {
     if (!options.filePath) throw new Error("The Arizona ROC adapter requires a local filePath.");
     yield* streamArizonaRocCsvFile({ filePath: options.filePath, sourceUrl: options.sourceUrl, fetchedAt: options.fetchedAt, sourceLastModifiedAt: options.sourceLastModifiedAt, limit: options.limit, signal: options.signal, startAfterRow: options.startAfterRow, onError: options.onError });
   },
-  async normalize(raw) { return normalizeArizonaRocRecord(raw); },
+  async normalize(raw, options) { return normalizeArizonaRocRecord(raw, options); },
 };
 
-export function normalizeArizonaRocRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
+export function normalizeArizonaRocRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as ArizonaRocRow;
-  const status = normalizeArizonaRocStatus(row);
+  const status = normalizeArizonaRocStatus(row, evaluatedAt);
   return canonicalTradeLicenseRecordSchema.parse({
     sourceId: AZ_ROC_CONTRACTORS_SOURCE_ID,
     jurisdiction: { country: "US", state: "AZ" },
@@ -50,7 +54,12 @@ export function normalizeArizonaRocRecord(raw: RawSourceRecord): CanonicalTradeL
       licenseeName: row.qualifyingParty,
       personnel: row.qualifyingParty ? [{ name: row.qualifyingParty, role: "qualifier", raw: { sourceField: "Qualifying Party" } }] : [],
     },
-    status: { rawStatusLabel: row.status, normalized: status.normalized, isCurrent: status.isCurrent },
+    status: {
+      rawStatusLabel: row.status,
+      normalized: status.normalized,
+      evaluatedAt,
+      isCurrent: status.isCurrent,
+    },
     dates: { issueDate: row.issueDate, expirationDate: row.expirationDate },
     contact: { addresses: [{ type: "business", line1: row.address, city: row.city, state: row.state, postalCode: row.zip, country: "US", raw: { address: row.address, city: row.city, state: row.state, zip: row.zip } }] },
     raw: { record: row.raw, fingerprint: raw.fingerprint || row.fingerprint },

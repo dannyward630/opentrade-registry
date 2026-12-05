@@ -25,6 +25,14 @@ A canonical trade-license record includes:
 
 Adapters should not throw away source fields just because they do not fit the canonical model yet. Preserve the raw record, then map the fields that are understood. Unknown source values can become warnings instead of hard failures when a useful canonical record can still be produced.
 
+### Status evaluation and replay
+
+Raw status codes and labels preserve the agency values and the adapter's label mapping. `status.normalized` and `status.isCurrent` express the adapter's interpretation as of the optional UTC timestamp `status.evaluatedAt`. Historical observations use the recorded `source.fetchedAt` as the default evaluation time. Keep the source publication time, acquisition time, and evaluation time distinct.
+
+To replay a historical row, use the same source bytes, adapter build, and observation metadata. Pass `{ evaluatedAt }` to `adapter.normalize(raw, options)` when the interpretation needs a different UTC time. Date-based status changes take effect on the UTC day after the stated expiration date. Older records without `status.evaluatedAt` remain readable with an unknown evaluation time.
+
+The worker uses the registered snapshot acquisition time when normalizing, including on a later retry. The worker's `recordVersion` and change detection use the raw-record fingerprint. If only the evaluation time or resulting interpretation changes, the source record has the same version and yields no agency change in promotion. A v2 observation can still have its own snapshot ID and timestamp.
+
 ## What The Schema Does Not Decide
 
 The schema does not decide whether a person or business should be hired. It records what an official source said, when it was checked, and what caveats came with that source.

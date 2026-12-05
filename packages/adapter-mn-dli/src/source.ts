@@ -1,4 +1,4 @@
-import type { CanonicalTradeLicenseRecord, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import type { CanonicalTradeLicenseRecord, NormalizeRecordOptions, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber } from "@opentrade-registry/core";
 import { MN_DLI_LICENSES_REGISTRATIONS_SOURCE_ID, MN_DLI_LICENSES_REGISTRATIONS_SOURCE_URL, MN_DLI_SOURCE_ENTRY } from "./constants.js";
 import type { MinnesotaDliRow } from "./map.js";
@@ -33,14 +33,18 @@ export const minnesotaDliLicensesRegistrationsAdapter: TradeLicenseSourceAdapter
       onError: options.onError,
     });
   },
-  async normalize(raw) {
-    return normalizeMinnesotaDliRecord(raw);
+  async normalize(raw, options) {
+    return normalizeMinnesotaDliRecord(raw, options);
   },
 };
 
-export function normalizeMinnesotaDliRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
+export function normalizeMinnesotaDliRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as MinnesotaDliRow;
-  const status = normalizeMinnesotaDliStatus(row);
+  const status = normalizeMinnesotaDliStatus(row, evaluatedAt);
   const tradeCategory = mapMinnesotaDliTradeCategory(row.licenseType);
   const record: CanonicalTradeLicenseRecord = {
     sourceId: MN_DLI_LICENSES_REGISTRATIONS_SOURCE_ID,
@@ -83,6 +87,7 @@ export function normalizeMinnesotaDliRecord(raw: RawSourceRecord): CanonicalTrad
       secondaryRawStatusCode: row.disciplineIndicator,
       secondaryRawStatusLabel: row.disciplineIndicator ? `Discipline indicator: ${row.disciplineIndicator}` : null,
       normalized: status.normalized,
+      evaluatedAt,
       isCurrent: status.isCurrent,
     },
     dates: {

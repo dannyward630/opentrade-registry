@@ -1,5 +1,5 @@
 import { buildFingerprint, normalizeLicenseDigits, normalizeLicenseNumber, normalizeText } from "@opentrade-registry/core";
-import { CLASS_LABELS, OCCUPATION_LABELS, PRIMARY_STATUS_LABELS, SECONDARY_STATUS_LABELS } from "./constants.js";
+import { CLASS_LABELS, getDbprOccupationLabel, PRIMARY_STATUS_LABELS, SECONDARY_STATUS_LABELS } from "./constants.js";
 
 type DbprCsvColumn =
   | "boardNumber"
@@ -95,6 +95,7 @@ export function mapConstructionCsvFields(inputFields: string[]): DbprConstructio
     DbprCsvColumn,
     string
   >;
+  const boardNumber = normalizeText(raw.boardNumber) ?? "";
   const occupationCode = normalizeText(raw.occupationCode)?.toUpperCase() ?? "";
   const classCode = normalizeText(raw.classCode)?.toUpperCase() ?? null;
   const licenseNumber = normalizeText(raw.licenseNumber) ?? "";
@@ -103,9 +104,9 @@ export function mapConstructionCsvFields(inputFields: string[]): DbprConstructio
   const secondaryStatusCode = normalizeText(raw.secondaryStatusCode)?.toUpperCase() ?? null;
 
   return {
-    boardNumber: normalizeText(raw.boardNumber) ?? "",
+    boardNumber,
     occupationCode,
-    occupationDescription: OCCUPATION_LABELS[occupationCode] ?? null,
+    occupationDescription: getDbprOccupationLabel(boardNumber, occupationCode),
     licenseeName: normalizeText(raw.licenseeName) ?? "",
     doingBusinessAsName: normalizeText(raw.doingBusinessAsName),
     classCode,
@@ -146,6 +147,8 @@ function parseDbprDate(value: string | null | undefined): string | null {
   }
 
   const [, month, day, year] = match;
-  return new Date(Date.UTC(Number(year), Number(month) - 1, Number(day))).toISOString();
+  const isoDate = `${year}-${month}-${day}T00:00:00.000Z`;
+  const parsed = new Date(isoDate);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === isoDate ? isoDate : null;
 }
 

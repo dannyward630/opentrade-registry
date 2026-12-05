@@ -1,7 +1,10 @@
-import type { AdapterWarning, NormalizedLicenseStatus, TradeCategory } from "@opentrade-registry/core";
+import { hasUtcExpirationPassed, type AdapterWarning, type NormalizedLicenseStatus, type TradeCategory } from "@opentrade-registry/core";
 import type { WashingtonLniRow } from "./map.js";
 
-export function normalizeWashingtonLniStatus(row: WashingtonLniRow): {
+export function normalizeWashingtonLniStatus(
+  row: WashingtonLniRow,
+  evaluatedAt: string | null = new Date().toISOString(),
+): {
   normalized: NormalizedLicenseStatus;
   isCurrent: boolean | null;
 } {
@@ -12,7 +15,7 @@ export function normalizeWashingtonLniStatus(row: WashingtonLniRow): {
     return { normalized: "suspended", isCurrent: false };
   }
 
-  if (row.expirationDate && isPastDate(row.expirationDate)) {
+  if (hasUtcExpirationPassed(row.expirationDate, evaluatedAt)) {
     return { normalized: "expired", isCurrent: false };
   }
 
@@ -72,7 +75,7 @@ export function buildWashingtonLniWarnings(row: WashingtonLniRow): AdapterWarnin
     });
   }
 
-  if (normalizeWashingtonLniStatus(row).normalized === "unknown") {
+  if (normalizeWashingtonLniStatus(row, null).normalized === "unknown") {
     warnings.push({
       code: "unknown_status",
       message: `Washington L&I status is not categorized yet: ${row.statusCode || "(blank)"} ${row.statusLabel || ""}`.trim(),
@@ -81,16 +84,4 @@ export function buildWashingtonLniWarnings(row: WashingtonLniRow): AdapterWarnin
   }
 
   return warnings;
-}
-
-function isPastDate(value: string): boolean {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return false;
-  }
-
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const dateUtc = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-  return dateUtc < todayUtc;
 }

@@ -1,4 +1,4 @@
-import type { CanonicalTradeLicenseRecord, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import type { CanonicalTradeLicenseRecord, NormalizeRecordOptions, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber } from "@opentrade-registry/core";
 import { TX_TDLR_ALL_LICENSES_SOURCE_ID, TX_TDLR_ALL_LICENSES_SOURCE_URL, TX_TDLR_SOURCE_ENTRY } from "./constants.js";
 import type { TexasTdlrRow } from "./map.js";
@@ -33,14 +33,18 @@ export const texasTdlrAllLicensesAdapter: TradeLicenseSourceAdapter = {
       onError: options.onError,
     });
   },
-  async normalize(raw) {
-    return normalizeTexasTdlrRecord(raw);
+  async normalize(raw, options) {
+    return normalizeTexasTdlrRecord(raw, options);
   },
 };
 
-export function normalizeTexasTdlrRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
+export function normalizeTexasTdlrRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as TexasTdlrRow;
-  const status = normalizeTexasTdlrStatus({ expirationDate: row.expirationDate });
+  const status = normalizeTexasTdlrStatus({ expirationDate: row.expirationDate }, evaluatedAt);
   const tradeCategory = mapTexasTdlrTradeCategory(row.licenseType);
   const record: CanonicalTradeLicenseRecord = {
     sourceId: TX_TDLR_ALL_LICENSES_SOURCE_ID,
@@ -80,6 +84,7 @@ export function normalizeTexasTdlrRecord(raw: RawSourceRecord): CanonicalTradeLi
       rawStatusCode: row.continuingEducationFlag,
       rawStatusLabel: row.continuingEducationFlag ? `Continuing education flag: ${row.continuingEducationFlag}` : null,
       normalized: status.normalized,
+      evaluatedAt,
       isCurrent: status.isCurrent,
     },
     dates: {

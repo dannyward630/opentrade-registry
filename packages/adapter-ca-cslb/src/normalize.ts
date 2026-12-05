@@ -1,7 +1,10 @@
-import type { AdapterWarning, NormalizedLicenseStatus, TradeCategory } from "@opentrade-registry/core";
+import { hasUtcExpirationPassed, type AdapterWarning, type NormalizedLicenseStatus, type TradeCategory } from "@opentrade-registry/core";
 import type { CaliforniaCslbRow } from "./map.js";
 
-export function normalizeCaliforniaCslbStatus(row: Pick<CaliforniaCslbRow, "status" | "expirationDate">): {
+export function normalizeCaliforniaCslbStatus(
+  row: Pick<CaliforniaCslbRow, "status" | "expirationDate">,
+  evaluatedAt: string | null = new Date().toISOString(),
+): {
   normalized: NormalizedLicenseStatus;
   isCurrent: boolean | null;
 } {
@@ -24,7 +27,7 @@ export function normalizeCaliforniaCslbStatus(row: Pick<CaliforniaCslbRow, "stat
   }
 
   if (status.includes("ACTIVE") || status === "CLEAR") {
-    if (row.expirationDate && isPastDate(row.expirationDate)) {
+    if (hasUtcExpirationPassed(row.expirationDate, evaluatedAt)) {
       return { normalized: "expired", isCurrent: false };
     }
 
@@ -91,7 +94,7 @@ export function buildCaliforniaCslbWarnings(row: CaliforniaCslbRow): AdapterWarn
     });
   }
 
-  if (normalizeCaliforniaCslbStatus(row).normalized === "unknown") {
+  if (normalizeCaliforniaCslbStatus(row, null).normalized === "unknown") {
     warnings.push({
       code: "unknown_status",
       message: `California CSLB status is not categorized yet: ${row.status || "(blank)"}.`,
@@ -108,16 +111,4 @@ export function buildCaliforniaCslbWarnings(row: CaliforniaCslbRow): AdapterWarn
   }
 
   return warnings;
-}
-
-function isPastDate(value: string): boolean {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return false;
-  }
-
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const dateUtc = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-  return dateUtc < todayUtc;
 }

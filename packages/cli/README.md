@@ -17,6 +17,7 @@ opentrade sync <sourceId> --url <official-url> --allow-network --out <records.js
 opentrade verify --source <sourceId> --file <path> --license <number>
 opentrade verify --source <sourceId> --cache <cache.sqlite> --license <number>
 opentrade verify --source <sourceId> --url <official-url> --allow-network --license <number>
+opentrade roster check --source <06|08> --roster <roster.csv> --file <dbpr.csv> --out <new-directory>
 ```
 
 Use `--json` for machine-readable output and `--strict` to stop sync at the first normalization failure. Network operations require explicit consent and an implemented adapter. Blocked or unsupported source operations return structured neutral errors.
@@ -26,3 +27,5 @@ Exit codes are `0` success, `1` general error, `2` invalid/unsupported input, `3
 Consumers that wrap the binary can import the frozen constants from `@opentrade-registry/cli/exit-codes`.
 
 A no-match result means no matching record appeared in the checked source or cache at the checked time. It is not a licensing determination.
+
+For local Florida construction and electrical roster checks and comparisons, see the [synthetic roster examples](../../examples/florida-roster/README.md).

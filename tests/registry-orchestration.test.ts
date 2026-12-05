@@ -84,9 +84,12 @@ describe("OpenTrade registry orchestration", () => {
     const controller = new AbortController();
     const cache = await OpenTradeSqliteCache.open();
     const registry = new OpenTradeRegistry([floridaDbprConstructionAdapter]);
+    const fetchedAt = "2030-07-01T00:00:00.000Z";
+    const sourceLastModifiedAt = "2030-06-30T00:00:00.000Z";
+    const sourceUrl = "https://example.gov/original.csv";
     const interrupted = await registry.sync({
       sourceId: floridaDbprConstructionAdapter.sourceId,
-      input: { mode: "file", filePath: fixture },
+      input: { mode: "file", filePath: fixture, fetchedAt, sourceLastModifiedAt, sourceUrl },
       cache,
       resumable: true,
       checkpointInterval: 1,
@@ -95,21 +98,71 @@ describe("OpenTrade registry orchestration", () => {
     });
 
     expect(interrupted.status).toBe("failed");
-    expect(interrupted.importRun).toMatchObject({ status: "interrupted", lastProcessedRow: 1, normalizedRecordCount: 1 });
+    expect(interrupted.importRun).toMatchObject({
+      status: "interrupted", lastProcessedRow: 1, normalizedRecordCount: 1, fetchedAt, sourceLastModifiedAt, sourceUrl,
+    });
     expect(cache.findByLicenseNumber(floridaDbprConstructionAdapter.sourceId, "CGC012345")).toHaveLength(1);
 
     const resumed = await registry.sync({
       sourceId: floridaDbprConstructionAdapter.sourceId,
-      input: { mode: "file", filePath: fixture },
+      input: {
+        mode: "file",
+        filePath: fixture,
+        fetchedAt: "2030-10-01T00:00:00.000Z",
+        sourceLastModifiedAt: "2030-10-01T00:00:00.000Z",
+        sourceUrl: "https://example.gov/reacquired.csv",
+      },
       cache,
+      collectRecords: true,
       resumable: true,
       checkpointInterval: 1,
       resumeFromRunId: interrupted.importRun?.id,
     });
     expect(resumed.status).toBe("completed");
-    expect(resumed.importRun).toMatchObject({ status: "completed", lastProcessedRow: 5, normalizedRecordCount: 5 });
+    expect(resumed.importRun).toMatchObject({
+      status: "completed", lastProcessedRow: 5, normalizedRecordCount: 5, fetchedAt, sourceLastModifiedAt, sourceUrl,
+    });
+    expect(resumed.records).toHaveLength(4);
+    for (const record of resumed.records ?? []) {
+      expect(record.source).toMatchObject({ fetchedAt, sourceLastModifiedAt, sourceUrl });
+      expect(record.status.evaluatedAt).toBe(fetchedAt);
+    }
     expect(cache.database.exec("select count(*) from opentrade_license_records")[0]?.values[0]?.[0]).toBe(5);
     await cache.close();
+  });
+
+  it("continues an interrupted legacy import with a warning when its acquisition time is unknown", async () => {
+    const cache = await OpenTradeSqliteCache.open();
+    const registry = new OpenTradeRegistry([floridaDbprConstructionAdapter]);
+    const sourceId = floridaDbprConstructionAdapter.sourceId;
+    const input = { mode: "file", filePath: fixture, fetchedAt: "2030-10-01T00:00:00.000Z" } as const;
+    try {
+      const evidence = await registry.sync({ sourceId, input });
+      cache.startImportRun({
+        id: "interrupted-legacy-run",
+        sourceId,
+        sourceUrl: "https://example.gov/archive.csv",
+        sourceSha256: evidence.sourceSha256,
+        startedAt: "2030-07-01T00:00:00.000Z",
+      });
+      cache.finishImportRun("interrupted-legacy-run", { status: "interrupted", finishedAt: "2030-07-02T00:00:00.000Z" });
+
+      const resumed = await registry.sync({
+        sourceId,
+        input,
+        cache,
+        resumable: true,
+        resumeFromRunId: "interrupted-legacy-run",
+        collectRecords: true,
+      });
+
+      expect(resumed.status).toBe("completed");
+      expect(resumed.warnings).toContainEqual(expect.objectContaining({ code: "previous_acquisition_time_unknown" }));
+      expect(resumed.importRun?.fetchedAt).toBeUndefined();
+      expect(resumed.records?.[0]?.status).toMatchObject({ evaluatedAt: input.fetchedAt, normalized: "expired" });
+    } finally {
+      await cache.close();
+    }
   });
 
   it("rolls back cache writes when strict normalization fails after valid rows", async () => {

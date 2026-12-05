@@ -144,6 +144,12 @@
             }
           }
         },
+        "security": [
+          {
+            "ApiKey": []
+          },
+          {}
+        ],
         "parameters": [
           {
             "name": "license",
@@ -212,12 +218,6 @@
               "default": 25
             }
           }
-        ],
-        "security": [
-          {
-            "ApiKey": []
-          },
-          {}
         ]
       }
     },
@@ -286,6 +286,12 @@
             }
           }
         },
+        "security": [
+          {
+            "ApiKey": []
+          },
+          {}
+        ],
         "parameters": [
           {
             "name": "id",
@@ -364,6 +370,12 @@
             }
           }
         },
+        "security": [
+          {
+            "ApiKey": []
+          },
+          {}
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -456,6 +468,12 @@
             }
           }
         },
+        "security": [
+          {
+            "ApiKey": []
+          },
+          {}
+        ],
         "parameters": [
           {
             "name": "jobId",
@@ -2066,8 +2084,7 @@
                   "failed",
                   "cancelled"
                 ]
-              },
-              "result": {}
+              }
             },
             "required": [
               "id",

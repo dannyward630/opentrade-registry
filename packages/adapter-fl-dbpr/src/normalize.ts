@@ -1,11 +1,24 @@
-import type { AdapterWarning, NormalizedLicenseStatus, TradeCategory } from "@opentrade-registry/core";
-import { OCCUPATION_LABELS, PRIMARY_STATUS_LABELS, SECONDARY_STATUS_LABELS } from "./constants.js";
+import { hasUtcExpirationPassed, type AdapterWarning, type NormalizedLicenseStatus, type TradeCategory } from "@opentrade-registry/core";
+import { FL_DBPR_ELECTRICAL_CONTRACTOR_OCCUPATIONS, getDbprOccupationLabel, PRIMARY_STATUS_LABELS, SECONDARY_STATUS_LABELS } from "./constants.js";
 import type { DbprConstructionRow } from "./map.js";
 
+export const FL_DBPR_NORMALIZER_VERSION = "fl-dbpr-normalizer/2" as const;
+export const DBPR_UNINDEXABLE_CONSTRUCTION_BUSINESS = "unindexable_dbpr_construction_business";
+
+const electricalOccupations = new Set<string>(FL_DBPR_ELECTRICAL_CONTRACTOR_OCCUPATIONS);
+
+const dbprDateFields = [
+  ["originalLicensureDate", "original licensure"],
+  ["effectiveDate", "effective"],
+  ["expirationDate", "expiration"],
+] as const;
+
+/** Supply evaluatedAt to reproduce an earlier interpretation of the same agency values. */
 export function normalizeDbprStatus(input: {
   primaryStatusCode: string | null;
   secondaryStatusCode: string | null;
   expirationDate?: string | null;
+  evaluatedAt?: string;
 }): { normalized: NormalizedLicenseStatus; isCurrent: boolean | null } {
   if (input.primaryStatusCode === "S") {
     return { normalized: "suspended", isCurrent: false };
@@ -19,7 +32,10 @@ export function normalizeDbprStatus(input: {
     return { normalized: "inactive", isCurrent: false };
   }
 
-  if (input.primaryStatusCode === "C" && isExpiredIsoDate(input.expirationDate)) {
+  if (input.primaryStatusCode === "C" && hasUtcExpirationPassed(
+    input.expirationDate,
+    input.evaluatedAt ?? new Date().toISOString(),
+  )) {
     return { normalized: "expired", isCurrent: false };
   }
 
@@ -31,12 +47,11 @@ export function normalizeDbprStatus(input: {
 }
 
 export function mapOccupationToTradeCategory(occupationCode: string | null): TradeCategory {
+  if (occupationCode && electricalOccupations.has(occupationCode)) return "electrical";
+
   switch (occupationCode) {
     case "CJC":
       return "asbestos";
-    case "EC":
-    case "ER":
-      return "electrical";
     case "CGC":
     case "RG":
       return "general_contracting";
@@ -81,7 +96,18 @@ export function mapOccupationToTradeCategory(occupationCode: string | null): Tra
 export function buildDbprRecordWarnings(row: DbprConstructionRow): AdapterWarning[] {
   const warnings: AdapterWarning[] = [];
 
-  if (!row.occupationCode || !OCCUPATION_LABELS[row.occupationCode]) {
+  if (!row.licenseNumber && !row.alternateLicenseNumber) {
+    const unindexableBusiness = row.boardNumber === "06" && row.occupationCode === "QB" && !row.raw.expirationDate.trim();
+    warnings.push({
+      code: unindexableBusiness ? DBPR_UNINDEXABLE_CONSTRUCTION_BUSINESS : "missing_dbpr_license_identifier",
+      message: unindexableBusiness
+        ? "The DBPR construction business-information row has no license identifiers or expiration date."
+        : "Neither DBPR license identifier is populated.",
+      recordFingerprint: row.fingerprint,
+    });
+  }
+
+  if (!getDbprOccupationLabel(row.boardNumber, row.occupationCode)) {
     warnings.push({
       code: "unknown_occupation_code",
       message: `Unknown Florida DBPR occupation code: ${row.occupationCode || "(blank)"}.`,
@@ -105,21 +131,15 @@ export function buildDbprRecordWarnings(row: DbprConstructionRow): AdapterWarnin
     });
   }
 
+  for (const [column, label] of dbprDateFields) {
+    if (row[column] === null && row.raw[column].trim()) {
+      warnings.push({
+        code: "invalid_dbpr_date",
+        message: `Florida DBPR ${label} date is invalid.`,
+        recordFingerprint: row.fingerprint,
+      });
+    }
+  }
+
   return warnings;
-}
-
-function isExpiredIsoDate(value: string | null | undefined): boolean {
-  if (!value) {
-    return false;
-  }
-
-  const expiration = new Date(value);
-  if (Number.isNaN(expiration.getTime())) {
-    return false;
-  }
-
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const expirationUtc = Date.UTC(expiration.getUTCFullYear(), expiration.getUTCMonth(), expiration.getUTCDate());
-  return expirationUtc < todayUtc;
 }

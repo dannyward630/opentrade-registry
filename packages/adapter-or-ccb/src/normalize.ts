@@ -1,23 +1,16 @@
-import type { AdapterWarning, NormalizedLicenseStatus, TradeCategory } from "@opentrade-registry/core";
+import { hasUtcExpirationPassed, type AdapterWarning, type NormalizedLicenseStatus, type TradeCategory } from "@opentrade-registry/core";
 import type { OregonCcbRow } from "./map.js";
 
-export function normalizeOregonCcbStatus(row: OregonCcbRow): {
+export function normalizeOregonCcbStatus(
+  row: OregonCcbRow,
+  evaluatedAt: string | null = new Date().toISOString(),
+): {
   normalized: NormalizedLicenseStatus;
   isCurrent: boolean | null;
 } {
-  if (!row.expirationDate) {
-    return { normalized: "unknown", isCurrent: null };
-  }
-
-  const expiration = new Date(row.expirationDate);
-  if (Number.isNaN(expiration.getTime())) {
-    return { normalized: "unknown", isCurrent: null };
-  }
-
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const expirationUtc = Date.UTC(expiration.getUTCFullYear(), expiration.getUTCMonth(), expiration.getUTCDate());
-  return expirationUtc < todayUtc ? { normalized: "expired", isCurrent: false } : { normalized: "active", isCurrent: true };
+  const expired = hasUtcExpirationPassed(row.expirationDate, evaluatedAt);
+  if (expired === null) return { normalized: "unknown", isCurrent: null };
+  return expired ? { normalized: "expired", isCurrent: false } : { normalized: "active", isCurrent: true };
 }
 
 export function mapOregonCcbTradeCategories(row: OregonCcbRow): TradeCategory[] {

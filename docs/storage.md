@@ -43,6 +43,8 @@ The CLI exposes the same path through `sync --cache` and `verify --cache`.
 
 The schema version is stored in `opentrade_schema_version`. Opening a cache applies supported forward migrations in a transaction. A cache newer than the installed package is rejected. Migration tests cover opening a v1 cache with the v2 runtime.
 
+Cache schema 5 stores the acquisition timestamp and source last-modified metadata on import runs. A checksum-verified resume reuses the run's original source URL and acquisition time. Rows resumed from a legacy run with unknown acquisition time use the current attempt's acquisition time, and the sync reports a warning.
+
 Back up important cache files before package upgrades. SQLite files are local derived artifacts and should not be committed.
 
 ## Privacy And Retention
