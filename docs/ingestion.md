@@ -1,6 +1,6 @@
 # Ingestion And Promotion Contract
 
-The v2 ingestion path treats a source snapshot as immutable input and an import manifest as the boundary between parsing and publication. Local sync and future workers share the same rules.
+The v2 ingestion path treats a source snapshot as immutable input and an import manifest as the boundary between parsing and publication.
 
 ## Lifecycle
 
@@ -9,13 +9,47 @@ The v2 ingestion path treats a source snapshot as immutable input and an import 
 3. Mark the manifest `validated` only after counts, duplicate handling, schema-drift review, canonical validation, and publication/privacy checks pass.
 4. Build a deterministic promotion plan containing added, changed, removed, and unchanged records.
 5. Promote the plan in one transaction scoped to the source. A failed transaction must leave the prior current dataset unchanged.
-6. Mark the manifest `promoted` only after current records, record history, change records, and source health have committed together.
+6. Commit the manifest's `promoted` state together with the current-record update and change events.
 
 `packages/core/src/ingestion/manifest.ts` is the shared offline contract. `assertPromotionReady` rejects non-validated manifests, unresolved schema drift, errors, count mismatches, duplicate source keys, and cross-source records. `buildPromotionPlan` sorts changes by source record key so manifests and tests remain deterministic.
 
 `services/ingestion-worker` is the private lifecycle service built on this contract. It claims jobs through the Postgres functions, dispatches only explicitly configured handlers, sends heartbeats, and records completion or failure without writing current records directly. It is available through the opt-in `worker` Compose profile. An empty `OPENTRADE_WORKER_ADAPTERS` value leaves source imports disabled; configuring a package/export pair enables the generic snapshot handler for that adapter, subject to the same manifest, privacy, and promotion gates.
 
 Migration `0004_snapshot_import_enqueue.sql` adds an idempotent enqueue boundary. Snapshot deduplication is scoped to source ID plus SHA-256, and a unique job key prevents the same snapshot, adapter package, and adapter version from being queued twice. The function supplies snapshot and source identifiers in the job payload itself so caller JSON cannot replace them.
+
+## Snapshot acceptance
+
+The worker records source layout diagnostics from the adapter before promotion. Header-based CSV adapters check required columns and detect inconsistent row widths. DBPR extracts also check the board number and documented field layout. Missing columns, wrong-board files, and unresolved parsing errors fail the import. It deduplicates exact repeats and rejects different rows that share the same source record key. An adapter for a source that supports distinct records under one license number needs an authoritative record key to promote those rows. A truncation that ends at a valid row can still look structurally correct, so promotion also applies a volume check.
+
+The official DBPR construction extract includes rows with neither a primary nor an alternate license identifier and distinct rows that share a normalized license key. Strict v2 promotion with the default license-number key cannot accept this file as a current-table snapshot. The local Florida roster workflow can check the identifier-bearing records, report ambiguous matches, and report the count of unindexable rows.
+
+Migration `0005_snapshot_promotion_guards.sql` checks the actual staged rows before changing current records or writing change events. Under the source lock it compares the archived acquisition time to the last accepted observation. A strictly older acquisition can be archived and staged for replay. It cannot replace the current observation. The volume gate requires a documented review before promoting a non-empty refresh with fewer than half the records of its last accepted observation when that observation contained at least ten. A source's first non-empty extract has no historical baseline, so its input still needs source and completeness review.
+
+A fully staged import that fails just the volume gate gets a `rejected` manifest. The worker completes the job with `promoted: false` and `promotion.status: "rejected"`, so that job does not requeue. Staged records and the first rejection stay available for review. The private manifest stores the rejected checksum and the comparison baseline in `metadata.firstVolumeRejection`.
+
+To authorize a confirmed exception, use the registered source ID and SHA-256 as the database owner. Use `empty` for an official extract with zero covered rows or `below_baseline` for a smaller non-empty extract. Keep the confirmation reference in the review reason.
+
+```sql
+insert into opentrade.snapshot_volume_review (source_snapshot_id, snapshot_sha256, kind, reason)
+select id, sha256, 'empty', 'Agency confirmation reference and explanation'
+from opentrade.source_snapshots
+where source_id = '<source ID>' and sha256 = '<verified SHA-256>'
+returning source_snapshot_id, reviewed_by, reviewed_at;
+```
+
+You can record approval before the import runs. For a rejected manifest, re-run the original local snapshot enqueue command below to recheck archive integrity, storage admission, and the source publication policy immediately before resuming. The command returns the existing job for the registered bytes. Use that job UUID to locate the rejected manifest. Then resume the manifest with the same verified SHA-256 as the database owner.
+
+```sql
+select result ->> 'manifestId' as manifest_id
+from opentrade.worker_jobs
+where public_id = '<job UUID>' and result #>> '{promotion,status}' = 'rejected';
+
+select opentrade.resume_volume_rejected_import('<rejected manifest UUID>', '<verified SHA-256>');
+```
+
+The resume function accepts only a volume-rejected manifest with a matching approval. It rechecks the staged data and observation chronology under the ordinary promotion lock, promotes those same records, and adds `metadata.volumeResume` with the approving and resuming identities and times. The job result and first rejection stay intact. An extract approved as empty must contain zero raw rows. Removals following a reviewed extract describe absence from the source's covered records.
+
+The optional SQL integration check can run with `psql -X -v ON_ERROR_STOP=1 -f tests/postgres-snapshot-promotion.sql` against a disposable database after applying the ordered migrations under `infra/postgres/migrations`. Its synthetic fixtures run in a transaction that rolls back at the end.
 
 ## Worker Boundary
 

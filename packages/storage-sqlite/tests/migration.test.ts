@@ -35,6 +35,37 @@ describe("SQLite migrations", () => {
     }
   });
 
+  it("upgrades a version 4 import run without inventing source observation timestamps", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opentrade-sqlite-v4-"));
+    const filePath = join(directory, "v4.sqlite");
+    try {
+      const oldCache = await OpenTradeSqliteCache.open({ filePath });
+      oldCache.startImportRun({
+        id: "old-run",
+        sourceId: "test.source",
+        sourceUrl: "https://example.gov/source.csv",
+        sourceSha256: "a".repeat(64),
+        startedAt: "2026-06-27T00:00:00.000Z",
+      });
+      oldCache.finishImportRun("old-run", { status: "interrupted", finishedAt: "2026-06-27T00:01:00.000Z" });
+      oldCache.database.run("alter table opentrade_import_runs drop column fetched_at");
+      oldCache.database.run("alter table opentrade_import_runs drop column source_last_modified_at");
+      oldCache.database.run("update opentrade_schema_version set version = 4");
+      await oldCache.close();
+
+      const upgraded = await OpenTradeSqliteCache.open({ filePath, create: false });
+      expect(upgraded.schemaVersion).toBe(SQLITE_SCHEMA_VERSION);
+      expect(upgraded.getImportRun("old-run")).toMatchObject({ status: "interrupted", sourceSha256: "a".repeat(64) });
+      expect(upgraded.getImportRun("old-run")?.fetchedAt).toBeUndefined();
+      expect(upgraded.getImportRun("old-run")?.sourceLastModifiedAt).toBeUndefined();
+      upgraded.resumeImportRun("old-run");
+      expect(upgraded.getImportRun("old-run")?.status).toBe("running");
+      await upgraded.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("upgrades an unversioned cache created from the pre-v1 exported schema", async () => {
     const directory = await mkdtemp(join(tmpdir(), "opentrade-sqlite-unversioned-"));
     const filePath = join(directory, "unversioned.sqlite");

@@ -15,10 +15,26 @@ export type StreamMappedCsvRecordsOptions<T> = {
   header: "first_row" | "none";
   defaultHeader?: readonly string[];
   validateHeader?: (header: string[]) => void;
+  inspectFields?: (fields: string[]) => string | undefined;
   mapFields: (fields: string[], header: string[]) => T;
   rawRecord: (record: T) => unknown;
   warnings?: (record: T) => AdapterWarning[];
 };
+
+export class SourceSchemaDriftError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "SourceSchemaDriftError";
+  }
+}
+
+export function validateSourceHeader(header: string[], validateHeader?: (header: string[]) => void): void {
+  try {
+    validateHeader?.(header);
+  } catch (cause) {
+    throw new SourceSchemaDriftError(cause);
+  }
+}
 
 export async function* streamMappedCsvRecords<T>(input: StreamMappedCsvRecordsOptions<T>): AsyncIterable<RawSourceRecord> {
   const fetchedAt = input.fetchedAt ?? new Date().toISOString();
@@ -33,11 +49,16 @@ export async function* streamMappedCsvRecords<T>(input: StreamMappedCsvRecordsOp
   })) {
     if (!header) {
       header = row.fields;
-      input.validateHeader?.(header);
+      validateSourceHeader(header, input.validateHeader);
       continue;
     }
     if (row.rowNumber <= (input.startAfterRow ?? 0)) continue;
 
+    const shapeIssue = input.inspectFields?.(row.fields)
+      ?? (input.header === "first_row" && row.fields.length !== header.length
+        ? `Expected ${header.length} columns from the source header, found ${row.fields.length}.`
+        : undefined);
+    const schemaDrift = shapeIssue ? `Row ${row.rowNumber}: ${shapeIssue}` : undefined;
     let record: T;
     try {
       record = input.mapFields(row.fields, header);
@@ -45,9 +66,10 @@ export async function* streamMappedCsvRecords<T>(input: StreamMappedCsvRecordsOp
       if (!input.onError) throw cause;
       input.onError({
         code: "row_parse_failed",
-        message: cause instanceof Error ? cause.message : String(cause),
+        message: schemaDrift ?? (cause instanceof Error ? cause.message : String(cause)),
         cause,
         rowNumber: row.rowNumber,
+        ...(schemaDrift ? { schemaDrift: true } : {}),
       });
       continue;
     }
@@ -62,6 +84,7 @@ export async function* streamMappedCsvRecords<T>(input: StreamMappedCsvRecordsOp
       sourceLastModifiedAt: input.sourceLastModifiedAt ?? null,
       fingerprint: buildFingerprint(raw),
       warnings: input.warnings?.(record),
+      ...(schemaDrift ? { schemaDrift } : {}),
     };
     yielded += 1;
     if (input.limit && yielded >= input.limit) break;

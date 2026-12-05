@@ -1,4 +1,4 @@
-import type { CanonicalTradeLicenseRecord, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import type { CanonicalTradeLicenseRecord, NormalizeRecordOptions, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber } from "@opentrade-registry/core";
 import {
   AK_COMMERCE_CONSTRUCTION_CONTRACTORS_SOURCE_ID,
@@ -37,14 +37,18 @@ export const alaskaCommerceConstructionContractorsAdapter: TradeLicenseSourceAda
       onError: options.onError,
     });
   },
-  async normalize(raw) {
-    return normalizeAlaskaCommerceRecord(raw);
+  async normalize(raw, options) {
+    return normalizeAlaskaCommerceRecord(raw, options);
   },
 };
 
-export function normalizeAlaskaCommerceRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
+export function normalizeAlaskaCommerceRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as AlaskaCommerceRow;
-  const status = normalizeAlaskaCommerceStatus(row);
+  const status = normalizeAlaskaCommerceStatus(row, evaluatedAt);
   const classifications = [row.endorsement, row.classification].filter((value): value is string => Boolean(value));
   const record: CanonicalTradeLicenseRecord = {
     sourceId: AK_COMMERCE_CONSTRUCTION_CONTRACTORS_SOURCE_ID,
@@ -83,6 +87,7 @@ export function normalizeAlaskaCommerceRecord(raw: RawSourceRecord): CanonicalTr
     status: {
       rawStatusLabel: row.status,
       normalized: status.normalized,
+      evaluatedAt,
       isCurrent: status.isCurrent,
     },
     dates: {

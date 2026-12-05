@@ -1,4 +1,4 @@
-import type { CanonicalTradeLicenseRecord, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import type { CanonicalTradeLicenseRecord, NormalizeRecordOptions, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber } from "@opentrade-registry/core";
 import { OR_CCB_ACTIVE_LICENSES_SOURCE_ID, OR_CCB_ACTIVE_LICENSES_SOURCE_URL, OR_CCB_SOURCE_ENTRY } from "./constants.js";
 import type { OregonCcbRow } from "./map.js";
@@ -33,14 +33,18 @@ export const oregonCcbActiveLicensesAdapter: TradeLicenseSourceAdapter = {
       onError: options.onError,
     });
   },
-  async normalize(raw) {
-    return normalizeOregonCcbRecord(raw);
+  async normalize(raw, options) {
+    return normalizeOregonCcbRecord(raw, options);
   },
 };
 
-export function normalizeOregonCcbRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
+export function normalizeOregonCcbRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as OregonCcbRow;
-  const status = normalizeOregonCcbStatus(row);
+  const status = normalizeOregonCcbStatus(row, evaluatedAt);
   const record: CanonicalTradeLicenseRecord = {
     sourceId: OR_CCB_ACTIVE_LICENSES_SOURCE_ID,
     jurisdiction: {
@@ -77,6 +81,7 @@ export function normalizeOregonCcbRecord(raw: RawSourceRecord): CanonicalTradeLi
     status: {
       rawStatusLabel: "Active-license source",
       normalized: status.normalized,
+      evaluatedAt,
       isCurrent: status.isCurrent,
     },
     dates: {

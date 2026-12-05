@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { floridaDbprConstructionAdapter } from "@opentrade-registry/adapter-fl-dbpr";
+import { streamMappedCsvRecords } from "@opentrade-registry/core";
 import {
   createPostgresImportStore,
   createSnapshotImportHandler,
   type ImportManifestHandle,
+  type ImportPromotion,
   type ImportStore,
 } from "../services/ingestion-worker/src/import-handler.js";
 import type { WorkerSqlClient } from "../services/ingestion-worker/src/worker.js";
@@ -19,10 +25,12 @@ const fetchedAt = "2026-07-10T12:00:00.000Z";
 describe("snapshot import handler", () => {
   it("migrates adapter records, stages them, validates counts, and promotes atomically", async () => {
     const store = memoryStore();
+    const adapter = fakeAdapter([record("CGC0001", "a"), record("CGC0002", "b")]);
+    const normalize = vi.spyOn(adapter, "normalize");
     const handler = createSnapshotImportHandler({
-      adapters: new Map([[sourceId, fakeAdapter([record("CGC0001", "a"), record("CGC0002", "b")])]]),
+      adapters: new Map([[sourceId, adapter]]),
       store,
-      now: () => fetchedAt,
+      now: () => "2026-12-05T00:00:00.000Z",
       ...fileVerification(),
     });
 
@@ -38,6 +46,7 @@ describe("snapshot import handler", () => {
       promoted: true,
     });
     expect(store.state.staged).toHaveLength(2);
+    expect(normalize).toHaveBeenCalledWith(expect.objectContaining({ fetchedAt }), { evaluatedAt: fetchedAt });
     expect(store.state.staged[0]?.record.schemaVersion).toBe("2.0");
     expect(store.state.staged[0]?.record.sourceSnapshotId).toBe("snapshot-public-1");
     expect(store.state.validated).toHaveLength(1);
@@ -45,10 +54,10 @@ describe("snapshot import handler", () => {
     expect(store.state.failed).toHaveLength(0);
   });
 
-  it("deduplicates source keys without publishing a duplicate", async () => {
+  it("deduplicates exact repeats without publishing a duplicate", async () => {
     const store = memoryStore();
     const handler = createSnapshotImportHandler({
-      adapters: new Map([[sourceId, fakeAdapter([record("CGC0001", "a"), record("CGC0001", "b")])]]),
+      adapters: new Map([[sourceId, fakeAdapter([record("CGC0001", "a"), record("CGC0001", "a")])]]),
       store,
       now: () => fetchedAt,
       ...fileVerification(),
@@ -59,6 +68,21 @@ describe("snapshot import handler", () => {
     expect(result).toMatchObject({ duplicateRecordCount: 1, normalizedRecordCount: 1, promoted: true });
     expect(store.state.staged).toHaveLength(1);
     expect(store.state.promoted).toBe(1);
+  });
+
+  it("stops before promotion if different records share the same source key", async () => {
+    const store = memoryStore();
+    const handler = createSnapshotImportHandler({
+      adapters: new Map([[sourceId, fakeAdapter([record("CGC0001", "a"), record("CGC0001", "b")])]]),
+      store,
+      now: () => fetchedAt,
+      ...fileVerification(),
+    });
+
+    await expect(handler(job({ strict: false }), context())).rejects.toThrow(/conflicting records.*CGC0001/i);
+    expect(store.state.validated).toHaveLength(0);
+    expect(store.state.promoted).toBe(0);
+    expect(store.state.failed[0]).toMatchObject({ stats: { duplicateRecordCount: 1, errorCount: 1 } });
   });
 
   it("fails validation when the adapter reports a malformed row", async () => {
@@ -75,6 +99,100 @@ describe("snapshot import handler", () => {
     expect(store.state.promoted).toBe(0);
     expect(store.state.failed).toHaveLength(1);
     expect(store.state.failed[0]?.stats.errorCount).toBe(1);
+  });
+
+  it("reports a volume rejection as a completed check without replacing the accepted import", async () => {
+    const store = memoryStore((count) => count === 0
+      ? { status: "rejected", message: "The candidate requires an empty-snapshot review." }
+      : { status: "promoted" });
+    const run = (records: CanonicalTradeLicenseRecord[]) => createSnapshotImportHandler({
+      adapters: new Map([[sourceId, fakeAdapter(records)]]),
+      store,
+      now: () => fetchedAt,
+      ...fileVerification(),
+    })(job({}), context());
+
+    await run([record("CGC0001", "a")]);
+    await expect(run([])).resolves.toMatchObject({
+      promoted: false,
+      normalizedRecordCount: 0,
+      promotion: { status: "rejected", message: expect.stringContaining("empty-snapshot review") },
+    });
+    expect(store.state.validated).toHaveLength(2);
+    expect(store.state.promoted).toBe(1);
+    expect(store.state.failed).toHaveLength(0);
+  });
+
+  it("allows a staged empty extract to reach the database promotion gate", async () => {
+    const store = memoryStore();
+    const handler = createSnapshotImportHandler({
+      adapters: new Map([[sourceId, fakeAdapter([])]]),
+      store,
+      now: () => fetchedAt,
+      ...fileVerification(),
+    });
+    await expect(handler(job({}), context())).resolves.toMatchObject({
+      normalizedRecordCount: 0,
+      promoted: true,
+      promotion: { status: "promoted" },
+    });
+    expect(store.state.promoted).toBe(1);
+  });
+
+  it("persists source schema drift when the selected DBPR file is for a different board", async () => {
+    const store = memoryStore();
+    const handler = createSnapshotImportHandler({
+      adapters: new Map([[sourceId, floridaDbprConstructionAdapter]]),
+      store,
+      now: () => fetchedAt,
+      ...fileVerification(),
+    });
+    const filePath = join(process.cwd(), "packages/adapter-fl-dbpr/fixtures/electrical-license-sample.csv");
+
+    await expect(handler(job({ filePath, strict: false }), context())).rejects.toThrow(/schema drift.*board 06/i);
+    expect(store.state.staged).toHaveLength(0);
+    expect(store.state.promoted).toBe(0);
+    expect(store.state.failed[0]).toMatchObject({ schemaDrift: [expect.stringContaining("board 06")] });
+  });
+
+  it.each([
+    ["mismatched header", "ID,Status\nCGC0001,Active\n", "Required column License is missing"],
+    ["short data row", "License,Status\nCGC0001\n", "Expected 2 columns"],
+  ])("persists source schema drift for a %s before promoting", async (_name, csv, expected) => {
+    const directory = await mkdtemp(join(tmpdir(), "opentrade-ingestion-shape-"));
+    try {
+      const filePath = join(directory, "changed.csv");
+      await writeFile(filePath, csv);
+      const store = memoryStore();
+      const adapter: TradeLicenseSourceAdapter = {
+        ...fakeAdapter([]),
+        streamRawRecords(options) {
+          return streamMappedCsvRecords({
+            ...options,
+            filePath,
+            sourceId,
+            header: "first_row",
+            validateHeader(header) {
+              if (!header.includes("License")) throw new Error("Required column License is missing");
+            },
+            mapFields(fields) { return record(fields[0] ?? "", "a"); },
+            rawRecord(value) { return value.raw.record; },
+          });
+        },
+      };
+      const handler = createSnapshotImportHandler({
+        adapters: new Map([[sourceId, adapter]]),
+        store,
+        now: () => fetchedAt,
+        ...fileVerification(),
+      });
+
+      await expect(handler(job({ filePath }), context())).rejects.toThrow(expected);
+      expect(store.state.promoted).toBe(0);
+      expect(store.state.failed[0]).toMatchObject({ schemaDrift: [expect.stringContaining(expected)] });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("does not promote when the snapshot changes during parsing", async () => {
@@ -196,6 +314,7 @@ describe("Postgres import store", () => {
         calls.push({ sql: query, values });
         if (query.includes("insert into opentrade.import_manifests")) return { rows: [{ database_id: "41", manifest_id: "manifest-public-1" }] };
         if (query.includes("insert into opentrade.record_versions")) return { rows: [{ record_version_id: "99" }] };
+        if (query.includes("opentrade.try_promote_import")) return { rows: [{ status: "promoted", message: null }] };
         return { rows: [] };
       },
     };
@@ -214,10 +333,14 @@ describe("Postgres import store", () => {
     };
     await store.stageRecord({ manifest, sourceRecordKey: "CGC0001", record: v2 });
     await store.markValidated({ manifest, stats: { rawRecordCount: 1, normalizedRecordCount: 1, duplicateRecordCount: 0, warningCount: 0, errorCount: 0 }, finishedAt: fetchedAt, schemaDrift: [], strict: true });
-    await store.promote(manifest);
+    const snapshotSha256 = "c".repeat(64);
+    await expect(store.promote(manifest, snapshotSha256)).resolves.toEqual({ status: "promoted" });
 
     expect(calls.some((call) => call.sql.includes("current_records"))).toBe(false);
-    expect(calls.at(-1)?.sql).toContain("select opentrade.promote_import($1)");
+    expect(calls.at(-1)).toEqual({
+      sql: "select * from opentrade.try_promote_import($1, $2)",
+      values: [manifest.databaseId, snapshotSha256],
+    });
     expect(calls.find((call) => call.sql.includes("record_versions"))?.values[1]).toBe(17);
     expect(calls.find((call) => call.sql.includes("record_versions"))?.values).not.toContain("CGC0001\" or 1=1");
   });
@@ -324,7 +447,7 @@ function fakeAdapter(records: CanonicalTradeLicenseRecord[], reportError = false
   };
 }
 
-function memoryStore(): ImportStore & { state: { staged: Array<{ sourceRecordKey: string; record: CanonicalTradeLicenseRecord & { schemaVersion?: string; sourceSnapshotId?: string } }>; validated: Array<unknown>; failed: Array<{ stats: { errorCount: number } }>; promoted: number } } {
+function memoryStore(decide: (count: number) => ImportPromotion = () => ({ status: "promoted" })): ImportStore & { state: { staged: Array<{ sourceRecordKey: string; record: CanonicalTradeLicenseRecord & { schemaVersion?: string; sourceSnapshotId?: string } }>; validated: Array<Parameters<ImportStore["markValidated"]>[0]>; failed: Array<Parameters<ImportStore["markFailed"]>[0]>; promoted: number } } {
   const state = { staged: [], validated: [], failed: [], promoted: 0 } as ReturnType<typeof memoryStore>["state"];
   const manifest: ImportManifestHandle = { databaseId: 41, manifestId: "manifest-1", sourceSnapshotDatabaseId: 17 };
   return {
@@ -337,6 +460,12 @@ function memoryStore(): ImportStore & { state: { staged: Array<{ sourceRecordKey
     },
     async markValidated(input) { state.validated.push(input); },
     async markFailed(input) { state.failed.push(input); },
-    async promote() { state.promoted += 1; },
+    async promote() {
+      const ready = state.validated.at(-1);
+      if (!ready) throw new Error("Expected a validated manifest");
+      const outcome = decide(ready.stats.normalizedRecordCount);
+      if (outcome.status === "promoted") state.promoted += 1;
+      return outcome;
+    },
   };
 }

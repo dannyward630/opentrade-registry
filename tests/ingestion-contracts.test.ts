@@ -54,6 +54,33 @@ describe("v2 ingestion contracts", () => {
     ]);
   });
 
+  it("blocks an unreviewed empty import before planning removals", () => {
+    const empty = { ...baseManifest, rawRecordCount: 0, normalizedRecordCount: 0 };
+    expect(() => assertPromotionReady(empty, [])).toThrow(/empty-snapshot review/);
+    expect(() => buildPromotionPlan(empty, previous, [])).toThrow(/empty-snapshot review/);
+    const review = { kind: "empty" as const, reason: "Agency confirmed the extract is empty.", reviewedBy: "operator", reviewedAt: empty.startedAt };
+    expect(() => buildPromotionPlan(empty, previous, [], { ...review, reason: " " })).toThrow();
+    expect(buildPromotionPlan(empty, previous, [], review)).toMatchObject({
+      removedCount: 2,
+      actions: [
+        { sourceRecordKey: "a", changeType: "removed" },
+        { sourceRecordKey: "b", changeType: "removed" },
+      ],
+    });
+  });
+
+  it("rejects a truncated refresh with valid rows against the last accepted count", () => {
+    const accepted = Array.from({ length: 12 }, (_, i) => ({ ...previous[0]!, sourceRecordKey: String(i) }));
+    const truncated = accepted.slice(0, 5);
+    const manifest = { ...baseManifest, rawRecordCount: 5, normalizedRecordCount: 5 };
+    expect(() => buildPromotionPlan(manifest, accepted, truncated)).toThrow(/below half.*12/);
+    const review = { kind: "below_baseline" as const, reason: "Agency confirmed revised coverage.", reviewedBy: "operator", reviewedAt: baseManifest.startedAt };
+    expect(() => buildPromotionPlan(manifest, accepted, truncated, { ...review, kind: "empty" })).toThrow(/volume review/);
+    expect(buildPromotionPlan(manifest, accepted, truncated, review)).toMatchObject({ removedCount: 7 });
+    expect(buildPromotionPlan({ ...manifest, rawRecordCount: 6, normalizedRecordCount: 6 }, accepted, accepted.slice(0, 6)))
+      .toMatchObject({ removedCount: 6 });
+  });
+
   it("rejects duplicate keys, cross-source rows, and count mismatches", () => {
     const duplicate = [{ ...previous[0]!, ...{ sourceRecordKey: "a" } }, { ...previous[0]!, ...{ sourceRecordKey: "a" } }, previous[1]!];
     expect(() => assertPromotionReady(baseManifest, duplicate)).toThrow(/duplicate/i);

@@ -1,25 +1,18 @@
-import type { AdapterWarning, NormalizedLicenseStatus, TradeCategory } from "@opentrade-registry/core";
+import { hasUtcExpirationPassed, type AdapterWarning, type NormalizedLicenseStatus, type TradeCategory } from "@opentrade-registry/core";
 import type { TexasTdlrRow } from "./map.js";
 
 export type TexasTdlrLicenseRelevance = "trade_relevant" | "possibly_trade_relevant" | "not_trade_relevant" | "unknown";
 
-export function normalizeTexasTdlrStatus(input: { expirationDate?: string | null }): {
+export function normalizeTexasTdlrStatus(
+  input: { expirationDate?: string | null },
+  evaluatedAt: string | null = new Date().toISOString(),
+): {
   normalized: NormalizedLicenseStatus;
   isCurrent: boolean | null;
 } {
-  if (!input.expirationDate) {
-    return { normalized: "unknown", isCurrent: null };
-  }
-
-  const expiration = new Date(input.expirationDate);
-  if (Number.isNaN(expiration.getTime())) {
-    return { normalized: "unknown", isCurrent: null };
-  }
-
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const expirationUtc = Date.UTC(expiration.getUTCFullYear(), expiration.getUTCMonth(), expiration.getUTCDate());
-  return expirationUtc < todayUtc ? { normalized: "expired", isCurrent: false } : { normalized: "active", isCurrent: true };
+  const expired = hasUtcExpirationPassed(input.expirationDate, evaluatedAt);
+  if (expired === null) return { normalized: "unknown", isCurrent: null };
+  return expired ? { normalized: "expired", isCurrent: false } : { normalized: "active", isCurrent: true };
 }
 
 export function mapTexasTdlrTradeCategory(licenseType: string | null | undefined): TradeCategory {

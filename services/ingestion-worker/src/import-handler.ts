@@ -1,7 +1,8 @@
 import {
-  assertPromotionReady,
+  assertStagedImportValid,
   migrateCanonicalTradeLicenseRecordV1ToV2,
   parseCanonicalTradeLicenseRecord,
+  SourceSchemaDriftError,
   utcDateTimeSchema,
   type CanonicalTradeLicenseRecord,
   type CanonicalTradeLicenseRecordV2,
@@ -58,6 +59,8 @@ export type StageRecordInput = {
   sourceRecordKey: string;
 };
 
+export type ImportPromotion = { status: "promoted" } | { status: "rejected"; message: string };
+
 export interface ImportStore {
   createManifest(input: {
     sourceId: string;
@@ -80,9 +83,10 @@ export interface ImportStore {
     manifest: ImportManifestHandle;
     stats: ImportCounts;
     finishedAt: string;
+    schemaDrift: string[];
     error: { code: string; message: string };
   }): Promise<void>;
-  promote(manifest: ImportManifestHandle): Promise<void>;
+  promote(manifest: ImportManifestHandle, snapshotSha256: string): Promise<ImportPromotion>;
 }
 
 export type ImportCounts = {
@@ -149,8 +153,9 @@ export function createSnapshotImportHandler(options: SnapshotImportHandlerOption
     };
     const warnings: string[] = [];
     const errors: string[] = [];
+    const schemaDrift: string[] = [];
     const stagedRecords: StagedImportRecord[] = [];
-    const seenKeys = new Set<string>();
+    const fingerprintsByKey = new Map<string, string>();
     appendStoragePressureWarning(initialStoragePressure, warnings, counts);
 
     try {
@@ -164,16 +169,24 @@ export function createSnapshotImportHandler(options: SnapshotImportHandlerOption
         onError: (error) => {
           counts.errorCount += 1;
           errors.push(error.message);
+          if (error.schemaDrift) {
+            schemaDrift.push(error.message);
+            throw new ImportValidationError(`Unresolved schema drift: ${error.message}`);
+          }
         },
       })) {
         context.signal.throwIfAborted();
         counts.rawRecordCount += 1;
+        if (raw.schemaDrift) {
+          schemaDrift.push(raw.schemaDrift);
+          throw new ImportValidationError(`Unresolved schema drift: ${raw.schemaDrift}`);
+        }
         counts.warningCount += raw.warnings?.length ?? 0;
         warnings.push(...(raw.warnings ?? []).map((warning) => warning.message));
 
         let v1Record: CanonicalTradeLicenseRecord;
         try {
-          v1Record = parseCanonicalTradeLicenseRecord(await adapter.normalize(raw));
+          v1Record = parseCanonicalTradeLicenseRecord(await adapter.normalize(raw, { evaluatedAt: payload.fetchedAt }));
         } catch (error) {
           counts.errorCount += 1;
           errors.push(errorMessage(error));
@@ -182,12 +195,18 @@ export function createSnapshotImportHandler(options: SnapshotImportHandlerOption
         }
 
         const key = sourceRecordKey(v1Record);
-        if (seenKeys.has(key)) {
+        const previousFingerprint = fingerprintsByKey.get(key);
+        if (previousFingerprint !== undefined) {
           counts.duplicateRecordCount += 1;
-          warnings.push(`Skipped duplicate source record key ${key}.`);
+          if (previousFingerprint !== v1Record.raw.fingerprint) {
+            counts.errorCount += 1;
+            throw new ImportValidationError(`Conflicting records share source key ${key}.`);
+          }
+          counts.warningCount += 1;
+          warnings.push(`Skipped repeated source record key ${key}.`);
           continue;
         }
-        seenKeys.add(key);
+        fingerprintsByKey.set(key, v1Record.raw.fingerprint);
 
         const record = migrateCanonicalTradeLicenseRecordV1ToV2(v1Record, {
           id: `${payload.sourceId}:${key}`,
@@ -218,17 +237,17 @@ export function createSnapshotImportHandler(options: SnapshotImportHandlerOption
         ...counts,
         startedAt,
         finishedAt,
-        schemaDrift: [],
+        schemaDrift,
         strictMode: payload.strict,
       };
       try {
-        assertPromotionReady(manifestContract, stagedRecords);
+        assertStagedImportValid(manifestContract, stagedRecords);
       } catch (error) {
         throw new ImportValidationError(errorMessage(error));
       }
 
-      await options.store.markValidated({ manifest, stats: counts, finishedAt, schemaDrift: [], strict: payload.strict });
-      await options.store.promote(manifest);
+      await options.store.markValidated({ manifest, stats: counts, finishedAt, schemaDrift, strict: payload.strict });
+      const promotion = await options.store.promote(manifest, payload.sha256);
       return {
         manifestId: manifest.manifestId,
         sourceId: payload.sourceId,
@@ -242,14 +261,20 @@ export function createSnapshotImportHandler(options: SnapshotImportHandlerOption
           started: summarizeStoragePressure(initialStoragePressure),
           promotion: summarizeStoragePressure(promotionStoragePressure),
         },
-        promoted: true,
+        promoted: promotion.status === "promoted",
+        promotion,
       };
     } catch (error) {
+      if (error instanceof SourceSchemaDriftError) {
+        schemaDrift.push(error.message);
+        error = new ImportValidationError(`Unresolved schema drift: ${error.message}`);
+      }
       counts.errorCount = Math.max(counts.errorCount, errors.length);
       await options.store.markFailed({
         manifest,
         stats: counts,
         finishedAt: now(),
+        schemaDrift,
         error: { code: error instanceof ImportValidationError ? "import_validation_failed" : "import_handler_failed", message: errorMessage(error) },
       });
       throw error;
@@ -385,13 +410,24 @@ export function createPostgresImportStore(sql: WorkerSqlClient): ImportStore {
         update opentrade.import_manifests
         set status = 'failed', raw_record_count = $2, normalized_record_count = $3,
             duplicate_record_count = $4, warning_count = $5, error_count = $6,
-            finished_at = $7, failure = $8::jsonb
+            finished_at = $7, failure = $8::jsonb, schema_drift = $9::jsonb
         where id = $1 and status in ('pending', 'processing', 'validated')
-      `, [input.manifest.databaseId, input.stats.rawRecordCount, input.stats.normalizedRecordCount, input.stats.duplicateRecordCount, input.stats.warningCount, input.stats.errorCount, input.finishedAt, JSON.stringify(input.error)]);
+      `, [input.manifest.databaseId, input.stats.rawRecordCount, input.stats.normalizedRecordCount, input.stats.duplicateRecordCount, input.stats.warningCount, input.stats.errorCount, input.finishedAt, JSON.stringify(input.error), JSON.stringify(input.schemaDrift)]);
     },
 
-    async promote(manifest) {
-      await sql.query("select opentrade.promote_import($1)", [manifest.databaseId]);
+    async promote(manifest, snapshotSha256) {
+      try {
+        const result = await sql.query("select * from opentrade.try_promote_import($1, $2)", [manifest.databaseId, snapshotSha256]);
+        const row = result.rows[0];
+        if (row?.status === "promoted") return { status: "promoted" };
+        if (row?.status === "rejected") return { status: "rejected", message: requiredString(row.message, "volume rejection message") };
+        throw new Error("Postgres did not return an import promotion outcome.");
+      } catch (error) {
+        if (error && typeof error === "object" && "code" in error && error.code === "23514") {
+          throw new ImportValidationError(errorMessage(error));
+        }
+        throw error;
+      }
     },
   };
 }

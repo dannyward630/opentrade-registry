@@ -1,4 +1,4 @@
-import type { CanonicalTradeLicenseRecord, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import type { CanonicalTradeLicenseRecord, NormalizeRecordOptions, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber } from "@opentrade-registry/core";
 import {
   IL_IDFPR_ROOFING_CONTRACTORS_SOURCE_ID,
@@ -37,14 +37,18 @@ export const illinoisIdfprRoofingContractorsAdapter: TradeLicenseSourceAdapter =
       onError: options.onError,
     });
   },
-  async normalize(raw) {
-    return normalizeIllinoisIdfprRecord(raw);
+  async normalize(raw, options) {
+    return normalizeIllinoisIdfprRecord(raw, options);
   },
 };
 
-export function normalizeIllinoisIdfprRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
+export function normalizeIllinoisIdfprRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as IllinoisIdfprRow;
-  const status = normalizeIllinoisIdfprStatus(row);
+  const status = normalizeIllinoisIdfprStatus(row, evaluatedAt);
   const classifications = [row.professionName, row.licenseType, row.board].filter((value): value is string => Boolean(value));
   const record: CanonicalTradeLicenseRecord = {
     sourceId: IL_IDFPR_ROOFING_CONTRACTORS_SOURCE_ID,
@@ -82,6 +86,7 @@ export function normalizeIllinoisIdfprRecord(raw: RawSourceRecord): CanonicalTra
     status: {
       rawStatusLabel: row.status,
       normalized: status.normalized,
+      evaluatedAt,
       isCurrent: status.isCurrent,
     },
     dates: {

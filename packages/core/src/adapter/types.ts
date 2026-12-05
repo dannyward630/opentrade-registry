@@ -46,6 +46,8 @@ export type RawSourceRecord = {
   sourceLastModifiedAt?: string | null;
   fingerprint: string;
   warnings?: AdapterWarning[];
+  /** Structural issue detected before normalization by a snapshot-aware parser. */
+  schemaDrift?: string;
 };
 
 export type LicenseLookupQuery = {
@@ -78,6 +80,7 @@ export type AdapterError = {
   cause?: unknown;
   rowNumber?: number;
   recordFingerprint?: string;
+  schemaDrift?: true;
 };
 
 export type ImportStats = {
@@ -91,13 +94,18 @@ export type ImportStats = {
   errorCount: number;
 };
 
+export type NormalizeRecordOptions = {
+  /** UTC evaluation time. Adapters with time-dependent status default to the raw record's fetchedAt. */
+  evaluatedAt?: string;
+};
+
 export interface TradeLicenseSourceAdapter {
   sourceId: string;
   getSourceMetadata(): Promise<SourceRegistryEntry>;
   checkAvailability(): Promise<SourceAvailability>;
   getRemoteSnapshotMetadata?(): Promise<RemoteSnapshotMetadata>;
   streamRawRecords(options: StreamRecordsOptions): AsyncIterable<RawSourceRecord>;
-  normalize(raw: RawSourceRecord): Promise<CanonicalTradeLicenseRecord>;
+  normalize(raw: RawSourceRecord, options?: NormalizeRecordOptions): Promise<CanonicalTradeLicenseRecord>;
   lookupLicense?(query: LicenseLookupQuery): Promise<LicenseLookupResult>;
 }
 
@@ -126,6 +134,6 @@ export interface TradeLicenseSourceAdapterV2 {
   checkAvailability(options?: { signal?: AbortSignal }): Promise<SourceAvailability>;
   resolveSnapshot(options: ResolveSnapshotOptions): Promise<ResolvedSourceSnapshot>;
   streamRawRecords(options: StreamRecordsOptions): AsyncIterable<RawSourceRecord>;
-  normalize(raw: RawSourceRecord): Promise<CanonicalTradeLicenseRecordV2>;
+  normalize(raw: RawSourceRecord, options?: NormalizeRecordOptions): Promise<CanonicalTradeLicenseRecordV2>;
   lookupLicense?(query: LicenseLookupQuery): Promise<LicenseLookupResult>;
 }
