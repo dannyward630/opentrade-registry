@@ -112,6 +112,8 @@ corepack pnpm cli -- verify \
   --license CGC012345
 ```
 
+Check a Florida construction or electrical roster against a local file and compare two observations using the [synthetic roster examples](examples/florida-roster/README.md). The command writes a Markdown report and checksummed JSON evidence.
+
 Resolve and download the registered official source only with explicit network consent:
 
 ```bash

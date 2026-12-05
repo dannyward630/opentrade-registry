@@ -62,6 +62,20 @@ try {
   if (coverage.stateCount !== 51 || coverage.territoryCount !== 5) {
     throw new Error(`Packed CLI coverage smoke test expected 51 state rows and 5 territory rows, received ${coverage.stateCount} and ${coverage.territoryCount}.`);
   }
+  const example = join(root, "examples", "florida-roster");
+  run(cliBinary, [
+    "roster", "check",
+    "--roster", join(example, "roster.csv"),
+    "--file", join(example, "current.synthetic.csv"),
+    "--previous-file", join(example, "previous.synthetic.csv"),
+    "--as-of", "2026-09-01T00:00:00Z",
+    "--out", "roster-output",
+  ], smokeDirectory);
+  const evidence = JSON.parse(await readFile(join(smokeDirectory, "roster-output", "evidence.json"), "utf8"));
+  if (evidence.status !== "completed" || evidence.results[0]?.current.result !== "match"
+    || evidence.results[2]?.current.result !== "ambiguous_match") {
+    throw new Error("Packed CLI roster smoke test expected a match and an ambiguous result.");
+  }
   console.log(`Clean-install smoke passed for ${tarballs.length} package tarballs.`);
 } finally {
   await rm(temporaryRoot, { recursive: true, force: true });
