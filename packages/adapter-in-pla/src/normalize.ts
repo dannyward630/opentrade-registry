@@ -1,12 +1,15 @@
-import type { AdapterWarning, NormalizedLicenseStatus, TradeCategory } from "@opentrade-registry/core";
+import { hasUtcExpirationPassed, type AdapterWarning, type NormalizedLicenseStatus, type TradeCategory } from "@opentrade-registry/core";
 import type { IndianaPlaRow } from "./map.js";
 
 export type IndianaPlaLicenseRelevance = "trade_relevant" | "possibly_trade_relevant" | "not_trade_relevant" | "unknown";
 
-export function normalizeIndianaPlaStatus(input: {
-  status?: string | null;
-  expirationDate?: string | null;
-}): {
+export function normalizeIndianaPlaStatus(
+  input: {
+    status?: string | null;
+    expirationDate?: string | null;
+  },
+  evaluatedAt: string | null = new Date().toISOString(),
+): {
   normalized: NormalizedLicenseStatus;
   isCurrent: boolean | null;
 } {
@@ -36,7 +39,7 @@ export function normalizeIndianaPlaStatus(input: {
   }
 
   if (status.includes("active")) {
-    return expirationStatus(input.expirationDate, "active");
+    return expirationStatus(input.expirationDate, evaluatedAt);
   }
 
   return { normalized: "unknown", isCurrent: null };
@@ -139,21 +142,11 @@ export function buildIndianaPlaWarnings(row: IndianaPlaRow): AdapterWarning[] {
   return warnings;
 }
 
-function expirationStatus(expirationDate: string | null | undefined, activeStatus: NormalizedLicenseStatus): {
-  normalized: NormalizedLicenseStatus;
-  isCurrent: boolean | null;
-} {
-  if (!expirationDate) {
-    return { normalized: activeStatus, isCurrent: null };
-  }
-
-  const expiration = new Date(expirationDate);
-  if (Number.isNaN(expiration.getTime())) {
-    return { normalized: activeStatus, isCurrent: null };
-  }
-
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const expirationUtc = Date.UTC(expiration.getUTCFullYear(), expiration.getUTCMonth(), expiration.getUTCDate());
-  return expirationUtc < todayUtc ? { normalized: "expired", isCurrent: false } : { normalized: activeStatus, isCurrent: true };
+function expirationStatus(
+  expirationDate: string | null | undefined,
+  evaluatedAt: string | null,
+): { normalized: NormalizedLicenseStatus; isCurrent: boolean | null } {
+  const expired = hasUtcExpirationPassed(expirationDate, evaluatedAt);
+  if (expired) return { normalized: "expired", isCurrent: false };
+  return { normalized: "active", isCurrent: expired === null ? null : true };
 }

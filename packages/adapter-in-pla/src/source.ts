@@ -1,4 +1,4 @@
-import type { CanonicalTradeLicenseRecord, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
+import type { CanonicalTradeLicenseRecord, NormalizeRecordOptions, RawSourceRecord, SourceAvailability, TradeLicenseSourceAdapter } from "@opentrade-registry/core";
 import { canonicalTradeLicenseRecordSchema, normalizeLicenseNumber } from "@opentrade-registry/core";
 import { IN_PLA_PROFESSIONAL_LICENSES_SOURCE_ID, IN_PLA_PROFESSIONAL_LICENSES_SOURCE_URL, IN_PLA_SOURCE_ENTRY } from "./constants.js";
 import type { IndianaPlaRow } from "./map.js";
@@ -33,14 +33,18 @@ export const indianaPlaProfessionalLicensesAdapter: TradeLicenseSourceAdapter = 
       onError: options.onError,
     });
   },
-  async normalize(raw) {
-    return normalizeIndianaPlaRecord(raw);
+  async normalize(raw, options) {
+    return normalizeIndianaPlaRecord(raw, options);
   },
 };
 
-export function normalizeIndianaPlaRecord(raw: RawSourceRecord): CanonicalTradeLicenseRecord {
+export function normalizeIndianaPlaRecord(
+  raw: RawSourceRecord,
+  options?: NormalizeRecordOptions,
+): CanonicalTradeLicenseRecord {
+  const evaluatedAt = options?.evaluatedAt ?? raw.fetchedAt;
   const row = raw.record as IndianaPlaRow;
-  const status = normalizeIndianaPlaStatus({ status: row.licenseStatus, expirationDate: row.expirationDate });
+  const status = normalizeIndianaPlaStatus({ status: row.licenseStatus, expirationDate: row.expirationDate }, evaluatedAt);
   const tradeCategory = mapIndianaPlaTradeCategory(row.licenseType, row.board);
   const record: CanonicalTradeLicenseRecord = {
     sourceId: IN_PLA_PROFESSIONAL_LICENSES_SOURCE_ID,
@@ -79,6 +83,7 @@ export function normalizeIndianaPlaRecord(raw: RawSourceRecord): CanonicalTradeL
     status: {
       rawStatusLabel: row.licenseStatus,
       normalized: status.normalized,
+      evaluatedAt,
       isCurrent: status.isCurrent,
     },
     dates: {

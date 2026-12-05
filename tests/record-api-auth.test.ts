@@ -1,14 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { createRecordApi, type RecordRepository } from "../services/record-api/src/index.js";
-import type { DeveloperKeyMetadata } from "../services/record-api/src/api-keys.js";
-import { ApiKeyError } from "../services/record-api/src/api-keys.js";
+import { ApiKeyError, createDeveloperKeyService, type DeveloperKeyMetadata, type StoredDeveloperKey } from "../services/record-api/src/api-keys.js";
 import { AuthenticationError } from "../services/record-api/src/supabase-auth.js";
 import { setTrustedClientAddress } from "../services/record-api/src/client-address.js";
+import { createFixedWindowRateLimiter } from "../services/record-api/src/rate-limit.js";
 import {
   recordApiDeveloperKeyCreatedResponseV2Schema,
   recordApiDeveloperKeyListResponseV2Schema,
   recordApiErrorResponseV2Schema,
   recordApiSearchResponseV2Schema,
+  type NationwideBoardInventory,
 } from "@opentrade-registry/core";
 
 const keyMetadata: DeveloperKeyMetadata = {
@@ -85,6 +86,63 @@ describe("v2 record API authentication", () => {
     expect(limited.headers.get("retry-after")).toBeTruthy();
   });
 
+  it("shares the anonymous budget across repository routes and denies before database or queue work", async () => {
+    const repository = fakeRepository();
+    const api = createRecordApi({
+      repository, ...browserSource(), anonymousRateLimiter: createFixedWindowRateLimiter({ limit: 1, windowMs: 60_000 }),
+    });
+    expect((await api(searchRequest())).status).toBe(200);
+    for (const request of [verificationRequest(), detailRequest(), jobRequest()]) {
+      const denied = await api(request);
+      expect(denied.status).toBe(429);
+      expect(denied.headers.get("retry-after")).toMatch(/^\d+$/);
+    }
+    expect(repository.searchLicenses).toHaveBeenCalledTimes(1);
+    expect(repository.enqueueVerification).not.toHaveBeenCalled();
+    expect(repository.getLicense).not.toHaveBeenCalled();
+    expect(repository.getVerificationJob).not.toHaveBeenCalled();
+  });
+
+  it("charges a permitted verification job once to the same developer quota used by search and polling", async () => {
+    const repository = fakeRepository();
+    let key: StoredDeveloperKey | null = null;
+    let requestCount = 0;
+    const quotaPerDay = 2;
+    const consumeDailyQuota = vi.fn(async () => {
+      const allowed = requestCount < quotaPerDay;
+      if (allowed) requestCount += 1;
+      return { allowed, requestCount, quotaPerDay };
+    });
+    const developerKeyService = createDeveloperKeyService({
+      insert: vi.fn(async (input) => {
+        key = { ...input, id: keyMetadata.id, quotaPerDay };
+        return { ...keyMetadata, keyPrefix: input.keyPrefix, quotaPerDay };
+      }),
+      findActiveByPrefix: vi.fn(async () => key),
+      consumeDailyQuota,
+      listForUser: vi.fn(),
+      revokeForUser: vi.fn(),
+    });
+    const rawKey = (await developerKeyService.create("user-1", "Verification client")).rawKey;
+    const allow = vi.fn();
+    const api = createRecordApi({ repository, ...browserSource(), developerKeyService, anonymousRateLimiter: { allow } });
+    const verification = await api(verificationRequest(rawKey));
+    expect(verification.status).toBe(200);
+    expect(await verification.json()).toMatchObject({ result: "pending", jobId: "job-1" });
+    expect(verification.headers.get("x-ratelimit-remaining")).toBe("1");
+    expect(await api(searchRequest(rawKey))).toMatchObject({ status: 200 });
+    expect(await api(jobRequest(rawKey))).toMatchObject({ status: 429 });
+    expect(await api(detailRequest(rawKey))).toMatchObject({ status: 429 });
+    expect(await api(verificationRequest(rawKey))).toMatchObject({ status: 429 });
+    expect(await api(verificationRequest("invalid-key"))).toMatchObject({ status: 401 });
+    expect(consumeDailyQuota).toHaveBeenCalledTimes(5);
+    expect(allow).not.toHaveBeenCalled();
+    expect(repository.searchLicenses).toHaveBeenCalledTimes(2);
+    expect(repository.enqueueVerification).toHaveBeenCalledTimes(1);
+    expect(repository.getLicense).not.toHaveBeenCalled();
+    expect(repository.getVerificationJob).not.toHaveBeenCalled();
+  });
+
   it("ignores caller-controlled forwarding headers for anonymous identity", async () => {
     const allow = vi.fn(() => ({ allowed: true, remaining: 1, resetAt: 100 }));
     const api = createRecordApi({ repository: fakeRepository(), sources: [], boardInventory: inventory(), anonymousRateLimiter: { allow } });
@@ -111,6 +169,46 @@ function searchRequest(apiKey?: string): Request {
   });
 }
 
+function verificationRequest(apiKey?: string): Request {
+  return new Request("https://api.example.test/api/v2/verifications", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(apiKey ? { "x-api-key": apiKey } : {}) },
+    body: JSON.stringify({ sourceId: "us.example.browser", licenseNumber: "ABC123" }),
+  });
+}
+
+function detailRequest(apiKey?: string): Request {
+  return new Request("https://api.example.test/api/v2/licenses/record-1", {
+    headers: apiKey ? { "x-api-key": apiKey } : {},
+  });
+}
+
+function jobRequest(apiKey?: string): Request {
+  return new Request("https://api.example.test/api/v2/verifications/job-1", {
+    headers: apiKey ? { "x-api-key": apiKey } : {},
+  });
+}
+
+function browserSource() {
+  return {
+    sources: [{ id: "us.example.browser", name: "Example lookup", sourceUrl: "https://example.gov/lookup", redistributionStatus: "allowed" as const }],
+    boardInventory: inventory([{
+      id: "us.example.browser",
+      jurisdiction: { country: "US", state: "FL" },
+      boardName: "Example board",
+      agencyName: "Example agency",
+      inventoryStatus: "board_verified",
+      identity: { type: "agency_program", canonicalName: "Example board" },
+      officialUrl: "https://example.gov/lookup",
+      sourceIds: ["us.example.browser"],
+      trades: ["general contracting"],
+      accessPath: "browser_lookup",
+      coverageLimitations: ["Synthetic coverage."],
+      evidence: { url: "https://example.gov/lookup", reviewedAt: "2026-06-30T00:00:00.000Z", note: "Fixture." },
+    }]),
+  };
+}
+
 function fakeRepository(): RecordRepository {
   return {
     searchLicenses: vi.fn(async () => ({ records: [], nextCursor: null })),
@@ -120,10 +218,10 @@ function fakeRepository(): RecordRepository {
   };
 }
 
-function inventory() {
+function inventory(boards: NationwideBoardInventory["boards"] = []): NationwideBoardInventory {
   return {
     schemaVersion: "2.0", completeness: "representative_source_baseline",
     scope: { jurisdictions: "states_dc_major_territories", municipalLicensing: "excluded", notes: ["Fixture."] },
-    boards: [],
-  } as never;
+    boards,
+  };
 }

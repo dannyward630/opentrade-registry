@@ -1,0 +1,8 @@
+source,license,business_label
+us.fl.dbpr.construction,CGC9000001,"Example Building, LLC"
+06,CCC9000002,Example Roofing
+06,CRC9000003,Example Residential
+06,CBC9000099,Example Missing
+us.fl.dbpr.electrical_contractors,EC9000005,Example Electrical
+06,EC9000005,Example Electrical in the construction file
+06,CMC9000006,Example Mechanical

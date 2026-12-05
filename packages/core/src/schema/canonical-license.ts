@@ -119,6 +119,7 @@ export const canonicalTradeLicenseRecordSchema = z.object({
     secondaryRawStatusCode: z.string().nullable().optional(),
     secondaryRawStatusLabel: z.string().nullable().optional(),
     normalized: normalizedLicenseStatusSchema,
+    evaluatedAt: utcDateTimeSchema.optional(),
     isCurrent: z.boolean().nullable().optional(),
   }),
   dates: z.object({

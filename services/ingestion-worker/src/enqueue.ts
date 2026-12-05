@@ -7,6 +7,7 @@ import type { WorkerSqlClient } from "./worker.js";
 
 const publicationDispositionSchema = z.enum(["allowed", "review_required", "restricted", "withheld"]);
 const unknownBooleanSchema = z.union([z.boolean(), z.literal("unknown")]);
+const maxAcquisitionClockSkewMs = 60_000;
 
 export const snapshotImportRequestSchema = z.object({
   sourceId: z.string().min(1),
@@ -60,9 +61,13 @@ export async function enqueueSnapshotImport(input: {
   archiveBucket: string;
   archive: SnapshotArchive;
   signal?: AbortSignal;
+  now?: () => number;
   inspectFile?: typeof inspectSnapshotFile;
 }): Promise<EnqueuedSnapshotImport> {
   const request = snapshotImportRequestSchema.parse(input.request);
+  if (Date.parse(request.fetchedAt) > (input.now ?? Date.now)() + maxAcquisitionClockSkewMs) {
+    throw new Error("Snapshot acquisition time is more than one minute in the future.");
+  }
   if (request.sourceId !== input.sourcePolicy.sourceId) throw new Error("Snapshot request source does not match the trusted source policy.");
   assertAllowedSourceUrl(request.sourceUrl, input.sourcePolicy.allowedSourceHosts);
   assertPublicationPolicy(request, input.sourcePolicy);

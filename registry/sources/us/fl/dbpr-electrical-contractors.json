@@ -11,11 +11,11 @@
   "documentationUrl": "https://www2.myfloridalicense.com/electrical-contractors/public-records/",
   "dataDictionaryUrl": "https://www2.myfloridalicense.com/about-us/understanding-dbpr-codes/",
   "termsUrl": "https://www2.myfloridalicense.com/privacy-statement/",
-  "updateFrequency": "DBPR states that public-record download data is refreshed weekly, subject to maintenance delays.",
+  "updateFrequency": "DBPR refreshes public-record download data weekly. System maintenance can delay updates.",
   "tradeCoverage": ["electrical"],
-  "licenseTypesIncluded": ["electrical contractor licenses in the DBPR board 08 public-records extract"],
+  "licenseTypesIncluded": ["Active, inactive, and voluntarily inactive electrical, alarm system, and specialty contractor licensees in the DBPR board 08 bulk extract."],
   "knownExclusions": [
-    "The download excludes null-and-void, delinquent, and involuntarily inactive records.",
+    "DBPR excludes null-and-void, delinquent, and involuntarily inactive records from the electrical licensee download.",
     "This source does not represent local permits, local registrations outside DBPR coverage, complaints, or discipline history."
   ],
   "hasBulkDownload": true,
@@ -34,24 +34,42 @@
   "adapterPackage": "@opentrade-registry/adapter-fl-dbpr",
   "testFixturePath": "packages/adapter-fl-dbpr/fixtures/electrical-license-sample.csv",
   "officialLookupUrl": "https://www.myfloridalicense.com/wl11.asp",
-  "officialBulkDownloadNotes": "DBPR publishes a weekly quote/comma-delimited board 08 licensee file. Network access remains explicit and opt-in.",
-  "researchNotes": "The adapter shares the documented DBPR public-record layout while preserving the electrical board as a distinct source.",
-  "verificationReviewedAt": "2026-06-22T00:00:00.000Z",
+  "officialBulkDownloadNotes": "DBPR publishes a weekly quote/comma-delimited board 08 licensee file with a posted date. Network access requires explicit opt-in.",
+  "researchNotes": "The adapter shares the DBPR public-record layout while preserving board 08 provenance. See the DBPR code dictionary for electrical, alarm system, and specialty occupations.",
+  "verificationReviewedAt": "2026-12-05T07:27:00.000Z",
   "verificationCaveats": [
     "Verification is limited to the checked DBPR electrical source file or opt-in URL snapshot.",
-    "The download excludes null-and-void, delinquent, and involuntarily inactive records.",
-    "No matching record is not proof that an electrical license or local authorization does not exist."
+    "DBPR excludes null-and-void, delinquent, and involuntarily inactive records from the electrical licensee download.",
+    "No matching record is not proof that an electrical license or local authorization does not exist.",
+    "The contractor roster excludes qualified business organizations, course providers, and training courses."
   ],
   "verificationNotes": "CLI verification returns matched, not_found, ambiguous, or missing_required_input without making licensing accusations.",
-  "lastVerifiedAt": "2026-06-27T00:00:00.000Z",
+  "lastVerifiedAt": "2026-12-05T07:27:00.000Z",
   "schemaVersion": "1.0",
   "sourceResearchOutcome": "network_opt_in",
-  "researchReviewedAt": "2026-06-27T00:00:00.000Z",
-  "nextReviewAt": "2026-12-27T00:00:00.000Z",
-  "researchEvidence": [{
-    "url": "https://www2.myfloridalicense.com/electrical-contractors/public-records/",
-    "checkedAt": "2026-07-01T05:35:00.000Z",
-    "note": "Official DBPR page documents the board 08 bulk file, layout, included statuses, and exclusions."
-  }],
+  "researchReviewedAt": "2026-12-05T07:27:00.000Z",
+  "nextReviewAt": "2027-06-05T00:00:00.000Z",
+  "researchEvidence": [
+    {
+      "url": "https://www2.myfloridalicense.com/electrical-contractors/public-records/",
+      "checkedAt": "2026-12-05T07:27:00.000Z",
+      "note": "DBPR lists the electrical licensee layout and included and excluded statuses."
+    },
+    {
+      "url": "https://www2.myfloridalicense.com/public-records-read-medisclaimer/",
+      "checkedAt": "2026-12-05T07:27:00.000Z",
+      "note": "DBPR documents weekly refreshes, possible maintenance delays, and use of the posted date for freshness."
+    },
+    {
+      "url": "https://www2.myfloridalicense.com/about-us/understanding-dbpr-codes/",
+      "checkedAt": "2026-12-05T07:27:00.000Z",
+      "note": "DBPR lists board 08 electrical, alarm system, and specialty contractor occupations separately from business and training categories."
+    },
+    {
+      "url": "https://www2.myfloridalicense.com/sto/file_download/stats/lic08el.html",
+      "checkedAt": "2026-12-05T07:27:00.000Z",
+      "note": "DBPR listed its December 4, 2026 electrical licensee file. One opt-in download matched the posted size and documented board and layout; only aggregate observations were retained."
+    }
+  ],
   "maintainerNotes": "Use source URL, fetched time, caveats, raw record, and fingerprint in downstream exports."
 }

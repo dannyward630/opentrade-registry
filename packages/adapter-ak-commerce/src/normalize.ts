@@ -1,9 +1,12 @@
-import type { AdapterWarning, NormalizedLicenseStatus, TradeCategory } from "@opentrade-registry/core";
+import { hasUtcExpirationPassed, type AdapterWarning, type NormalizedLicenseStatus, type TradeCategory } from "@opentrade-registry/core";
 import type { AlaskaCommerceRow } from "./map.js";
 
 export type AlaskaCommerceLicenseRelevance = "trade_relevant" | "possibly_trade_relevant" | "not_trade_relevant" | "unknown";
 
-export function normalizeAlaskaCommerceStatus(row: AlaskaCommerceRow): {
+export function normalizeAlaskaCommerceStatus(
+  row: AlaskaCommerceRow,
+  evaluatedAt: string | null = new Date().toISOString(),
+): {
   normalized: NormalizedLicenseStatus;
   isCurrent: boolean | null;
 } {
@@ -34,7 +37,7 @@ export function normalizeAlaskaCommerceStatus(row: AlaskaCommerceRow): {
   }
 
   if (status.includes("active")) {
-    return expirationStatus(row.expirationDate, "active");
+    return expirationStatus(row.expirationDate, evaluatedAt);
   }
 
   return { normalized: "unknown", isCurrent: null };
@@ -119,7 +122,7 @@ export function buildAlaskaCommerceWarnings(row: AlaskaCommerceRow): AdapterWarn
     });
   }
 
-  if (normalizeAlaskaCommerceStatus(row).normalized === "unknown") {
+  if (normalizeAlaskaCommerceStatus(row, null).normalized === "unknown") {
     warnings.push({
       code: "unknown_status",
       message: `Alaska CBPL status is not categorized yet: ${row.status || "(blank)"}.`,
@@ -146,21 +149,11 @@ export function buildAlaskaCommerceWarnings(row: AlaskaCommerceRow): AdapterWarn
   return warnings;
 }
 
-function expirationStatus(expirationDate: string | null | undefined, activeStatus: NormalizedLicenseStatus): {
-  normalized: NormalizedLicenseStatus;
-  isCurrent: boolean | null;
-} {
-  if (!expirationDate) {
-    return { normalized: activeStatus, isCurrent: null };
-  }
-
-  const expiration = new Date(expirationDate);
-  if (Number.isNaN(expiration.getTime())) {
-    return { normalized: activeStatus, isCurrent: null };
-  }
-
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const expirationUtc = Date.UTC(expiration.getUTCFullYear(), expiration.getUTCMonth(), expiration.getUTCDate());
-  return expirationUtc < todayUtc ? { normalized: "expired", isCurrent: false } : { normalized: activeStatus, isCurrent: true };
+function expirationStatus(
+  expirationDate: string | null | undefined,
+  evaluatedAt: string | null,
+): { normalized: NormalizedLicenseStatus; isCurrent: boolean | null } {
+  const expired = hasUtcExpirationPassed(expirationDate, evaluatedAt);
+  if (expired) return { normalized: "expired", isCurrent: false };
+  return { normalized: "active", isCurrent: expired === null ? null : true };
 }

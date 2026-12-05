@@ -119,7 +119,7 @@ describe("public package imports", () => {
         expirationDate: "2099-12-31T00:00:00.000Z",
       } as Parameters<typeof normalizeWashingtonLniStatus>[0]).normalized,
     ).toBe("suspended");
-    expect(SQLITE_SCHEMA_VERSION).toBe(4);
+    expect(SQLITE_SCHEMA_VERSION).toBe(5);
     expect(buildInsertLicenseRecordSql()).toContain(`insert into ${SQLITE_LICENSE_RECORD_TABLE}`);
     expect(new OpenTradeRegistry([]).adapters.size).toBe(0);
     expect(typeof downloadOfficialSource).toBe("function");

@@ -31,4 +31,24 @@ describe("Postgres record repository", () => {
     expect(sql).not.toContain("ABC123");
     expect(values).toEqual(["us.example.lookup", JSON.stringify({ sourceId: "us.example.lookup", licenseNumber: "ABC123" })]);
   });
+
+  it("uses a single escape character for literal business-name search and excludes redacted search fields", async () => {
+    const query = vi.fn(async () => ({ rows: [] }));
+    const repository = createPostgresRecordRepository({ query } as SqlClient);
+    await repository.searchLicenses({ businessName: "Example 50%_!", trade: "general_contracting", limit: 25 });
+    const [sql, values] = query.mock.calls[0]!;
+    expect(sql).toContain("ilike $1 escape '!'");
+    expect(sql).toContain("array['identity', 'identity.businessName']");
+    expect(sql).toContain("array['license', 'license.tradeCategories']");
+    expect(values).toEqual(["%Example 50!%!_!!%", "general_contracting", 26]);
+  });
+
+  it("applies the current source allowlist before the page limit", async () => {
+    const query = vi.fn(async () => ({ rows: [] }));
+    const repository = createPostgresRecordRepository({ query } as SqlClient);
+    await repository.searchLicenses({ licenseNumber: "ABC123", publishedSourceIds: ["us.example.approved"], limit: 1 });
+    const [sql, values] = query.mock.calls[0]!;
+    expect(sql).toMatch(/current\.source_id = any\(\$2::text\[\]\)\s+order by current\.id\s+limit \$3/);
+    expect(values).toEqual(["ABC123", ["us.example.approved"], 2]);
+  });
 });

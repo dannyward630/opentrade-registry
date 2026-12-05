@@ -39,9 +39,17 @@ export const stagedImportRecordSchema = z.object({
   recordVersionId: z.string().min(1).optional(),
 });
 
+export const snapshotVolumeExceptionSchema = z.object({
+  kind: z.enum(["empty", "below_baseline"]),
+  reason: z.string().trim().min(1),
+  reviewedBy: z.string().trim().min(1),
+  reviewedAt: utcDateTimeSchema,
+});
+
 export type ImportManifestStatus = z.infer<typeof importManifestStatusSchema>;
 export type ImportManifest = z.infer<typeof importManifestSchema>;
 export type StagedImportRecord = z.infer<typeof stagedImportRecordSchema>;
+export type SnapshotVolumeReview = z.infer<typeof snapshotVolumeExceptionSchema>;
 
 export type PromotionAction = {
   sourceRecordKey: string;
@@ -59,7 +67,34 @@ export type PromotionPlan = {
   unchangedCount: number;
 };
 
+export function assertSnapshotVolume(input: {
+  sourceId: string;
+  normalizedRecordCount: number;
+  previousAcceptedRecordCount?: number;
+  volumeReview?: SnapshotVolumeReview;
+}): void {
+  const { sourceId, normalizedRecordCount, previousAcceptedRecordCount } = input;
+  if (normalizedRecordCount === 0 && input.volumeReview?.kind !== "empty") {
+    throw new Error(`Snapshot for ${sourceId} has no records and requires an explicit empty-snapshot review.`);
+  }
+  if (normalizedRecordCount > 0 && previousAcceptedRecordCount !== undefined && previousAcceptedRecordCount >= 10
+    && normalizedRecordCount * 2 < previousAcceptedRecordCount && input.volumeReview?.kind !== "below_baseline") {
+    throw new Error(`Snapshot for ${sourceId} has ${normalizedRecordCount} records, below half of its last accepted count (${previousAcceptedRecordCount}), and requires a volume review.`);
+  }
+  if (input.volumeReview) snapshotVolumeExceptionSchema.parse(input.volumeReview);
+}
+
 export function assertPromotionReady(
+  manifestInput: ImportManifest,
+  recordsInput: StagedImportRecord[],
+  volume: { previousAcceptedRecordCount?: number; volumeReview?: SnapshotVolumeReview } = {},
+): { manifest: ImportManifest; records: StagedImportRecord[] } {
+  const { manifest, records } = assertStagedImportValid(manifestInput, recordsInput);
+  assertSnapshotVolume({ ...volume, sourceId: manifest.sourceId, normalizedRecordCount: records.length });
+  return { manifest, records };
+}
+
+export function assertStagedImportValid(
   manifestInput: ImportManifest,
   recordsInput: StagedImportRecord[],
 ): { manifest: ImportManifest; records: StagedImportRecord[] } {
@@ -73,12 +108,14 @@ export function assertPromotionReady(
     throw new Error(`Import ${manifest.id} has ${manifest.errorCount} error(s) and cannot be promoted.`);
   }
   if (manifest.schemaDrift.length > 0) {
-    throw new Error(`Import ${manifest.id} has unresolved schema drift.`);
+    throw new Error(`Import ${manifest.id} has unresolved schema drift: ${manifest.schemaDrift[0]}`);
   }
-  if (records.length !== manifest.normalizedRecordCount) {
+  if (records.length !== manifest.normalizedRecordCount || records.length > manifest.rawRecordCount) {
     throw new Error(`Import ${manifest.id} normalized count does not match staged records.`);
   }
-
+  if (records.length === 0 && manifest.rawRecordCount > 0) {
+    throw new Error(`Import ${manifest.id} had raw rows but produced no staged records.`);
+  }
   const keys = new Set<string>();
   for (const record of records) {
     if (record.sourceId !== manifest.sourceId) {
@@ -97,8 +134,12 @@ export function buildPromotionPlan(
   manifestInput: ImportManifest,
   previousInput: StagedImportRecord[],
   nextInput: StagedImportRecord[],
+  volumeReview?: SnapshotVolumeReview,
 ): PromotionPlan {
-  const { manifest, records: next } = assertPromotionReady(manifestInput, nextInput);
+  const { manifest, records: next } = assertPromotionReady(manifestInput, nextInput, {
+    previousAcceptedRecordCount: previousInput.length,
+    volumeReview,
+  });
   const previous = previousInput.map((record) => stagedImportRecordSchema.parse(record));
   const previousByKey = indexRecords(previous, manifest.sourceId);
   const nextByKey = indexRecords(next, manifest.sourceId);

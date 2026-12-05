@@ -1,5 +1,5 @@
 import { extname } from "node:path";
-import { buildFingerprint, parseCsvLine, streamMappedCsvRecords, streamTabularFileRows, type AdapterError, type RawSourceRecord } from "@opentrade-registry/core";
+import { buildFingerprint, parseCsvLine, streamMappedCsvRecords, streamTabularFileRows, validateSourceHeader, type AdapterError, type RawSourceRecord } from "@opentrade-registry/core";
 import { MN_DLI_LICENSES_REGISTRATIONS_SOURCE_ID } from "./constants.js";
 import { mapMinnesotaDliFields, MN_DLI_COLUMNS, type MinnesotaDliRow } from "./map.js";
 import { buildMinnesotaDliWarnings } from "./normalize.js";
@@ -49,7 +49,7 @@ export async function* streamMinnesotaDliFile(input: {
     physicalRowNumber += 1;
     if (!header) {
       header = fields;
-      validateHeader(header);
+      validateSourceHeader(header, validateHeader);
       continue;
     }
     if (fields.every((value) => value.trim() === "")) {
