@@ -29,6 +29,8 @@ export type LicenseSearchQuery = {
   businessName?: string;
   state?: string;
   sourceId?: string;
+  /** Restrict candidates to these registered sources before pagination. */
+  publishedSourceIds?: readonly string[];
   status?: string;
   trade?: string;
   cursor?: string;
@@ -107,7 +109,10 @@ export function createRecordApi(options: RecordApiOptions): (request: Request) =
       if (request.method === "GET" && url.pathname === "/api/v2/licenses/search") {
         const rateLimitHeaders = await authorizeRecordRequest(request, options);
         const query = parseSearchQuery(url.searchParams);
-        const { records, nextCursor } = await options.repository.searchLicenses(query);
+        const publishedSourceIds = [...sources.values()].filter((source) => source.redistributionStatus === "allowed").map((source) => source.id);
+        const { records, nextCursor } = publishedSourceIds.length && (!query.sourceId || publishedSourceIds.includes(query.sourceId))
+          ? await options.repository.searchLicenses({ ...query, publishedSourceIds })
+          : { records: [], nextCursor: null };
         const publicRecords = records.map(projectRecord).filter((record) => record !== null)
           .filter((record) => (!query.businessName || record.businessName !== null) &&
             (!query.trade || record.tradeCategories.some((trade) => trade === query.trade)));
@@ -147,14 +152,22 @@ export function createRecordApi(options: RecordApiOptions): (request: Request) =
         const input = await parseVerificationInput(request);
         const source = sources.get(input.sourceId);
         if (!source) return errorResponse("unknown_source", "The requested source is not registered.", 404, request, options.allowedOrigins, rateLimitHeaders);
-        const { records } = await options.repository.searchLicenses({ licenseNumber: input.licenseNumber, sourceId: input.sourceId, limit: 2 });
+        const { records, nextCursor } = source.redistributionStatus === "allowed"
+          ? await options.repository.searchLicenses({ licenseNumber: input.licenseNumber, sourceId: input.sourceId, limit: 2 })
+          : { records: [], nextCursor: null };
         const matches = records.map(projectRecord).filter((record) => record !== null);
         const checkedAt = new Date().toISOString();
-        if (matches.length === 1) {
-          return verificationResponse({ apiVersion: "2.0", result: "indexed_match", checkedAt, record: matches[0] });
-        }
         if (matches.length > 1) {
           return verificationResponse({ apiVersion: "2.0", result: "ambiguous", checkedAt, records: matches });
+        }
+        if (nextCursor !== null) {
+          return verificationResponse({
+            apiVersion: "2.0", result: "source_unavailable", checkedAt,
+            reasons: ["Public indexed matches could not be determined within the verification limit."],
+          });
+        }
+        if (matches.length === 1) {
+          return verificationResponse({ apiVersion: "2.0", result: "indexed_match", checkedAt, record: matches[0] });
         }
         const accessPath = boards.get(input.sourceId)?.accessPath ?? "blocked";
         if (accessPath === "browser_lookup") {
@@ -179,7 +192,7 @@ export function createRecordApi(options: RecordApiOptions): (request: Request) =
           apiVersion: "2.0",
           result: "not_found",
           checkedAt,
-          reasons: ["No matching record was found in this source as of the checked time."],
+          reasons: ["No public indexed record matched the requested source as of the checked time."],
           caveats: source.verificationCaveats ?? [],
         });
       }

@@ -68,6 +68,11 @@ begin
       using errcode = 'check_violation';
   end if;
 
+  if v_snapshot_fetched_at > clock_timestamp() + interval '1 minute' then
+    raise exception 'Snapshot acquisition time for % is more than one minute in the future', v_source_id
+      using errcode = 'check_violation';
+  end if;
+
   select count(*) into v_staged_count
   from opentrade.record_versions
   where import_manifest_id = p_import_manifest_id;

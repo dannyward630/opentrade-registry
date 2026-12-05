@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { isLaterRosterEvidence, rosterFreshness } from "../packages/cli/src/commands/roster.js";
 import { createCliInvocation } from "./helpers/cli-process.js";
 
 const example = resolve("examples/florida-roster");
@@ -15,6 +16,27 @@ const directories: string[] = [];
 
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+describe("Florida roster publication evidence", () => {
+  it("uses Florida calendar days for freshness when the publication time is unknown", () => {
+    expect(rosterFreshness("2026-11-21", "2026-12-05T18:00:00.000Z")).toBe("fresh");
+    expect(rosterFreshness("2026-11-21", "2026-12-06T04:59:59.999Z")).toBe("fresh");
+    expect(rosterFreshness("2026-11-21", "2026-12-06T05:00:00.000Z")).toBe("stale");
+  });
+
+  it("uses elapsed time at the freshness cutoff for an exact UTC publication", () => {
+    expect(rosterFreshness("2026-11-21T08:00:00.000Z", "2026-12-05T08:00:00.000Z")).toBe("fresh");
+    expect(rosterFreshness("2026-11-21T08:00:00.000Z", "2026-12-05T08:00:00.001Z")).toBe("stale");
+  });
+
+  it("orders mixed-precision evidence by Florida calendar day on both sides of a UTC date change", () => {
+    expect(isLaterRosterEvidence("2026-12-05T01:00:00.000Z", "2026-12-04")).toBe(false);
+    expect(isLaterRosterEvidence("2026-12-05T05:00:00.000Z", "2026-12-04")).toBe(true);
+    expect(isLaterRosterEvidence("2026-12-05", "2026-12-05T04:59:59.999Z")).toBe(true);
+    expect(isLaterRosterEvidence("2026-07-05T04:00:00.000Z", "2026-07-04")).toBe(true);
+    expect(isLaterRosterEvidence("2026-12-05T01:00:00.000Z", "2026-12-05T00:00:00.000Z")).toBe(true);
+  });
 });
 
 describe("Florida roster CLI", () => {
@@ -77,12 +99,13 @@ describe("Florida roster CLI", () => {
     writeFileSync(file, [alarm, ambiguous, ...laterRows].join("\n"));
     writeFileSync(roster, "source,license\n08,EF13000001\nus.fl.dbpr.electrical_contractors,ER0000002\n06,EC13000001\n08,CGC9000001\n");
     const { exitCode, evidence } = runRoster(file, electricalFixture, [
-      "--source", "08", "--published-at", "2020-01-08", "--previous-published-at", "2020-01-08T14:00:00Z",
+      "--source", "08", "--published-at", "2020-01-08", "--previous-published-at", "2020-01-09T03:00:00Z",
     ], roster);
     expect(exitCode).toBe(0);
     expect(evidence.source).toMatchObject({ id: "us.fl.dbpr.electrical_contractors", boardNumber: "08", redistributionStatus: "unknown" });
     expect(evidence.versions.parser).toBe("fl-dbpr-electrical-csv/1");
     expect(evidence.current.publishedAt).toBe("2020-01-08");
+    expect(evidence.freshnessPolicy.dateOnlyTimeZone).toBe("America/New_York");
     expect(evidence.results.map((row: { current: { result: string } }) => row.current.result)).toEqual([
       "ambiguous_match", "match", "unsupported_source", "unsupported_credential",
     ]);

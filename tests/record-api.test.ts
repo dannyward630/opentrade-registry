@@ -116,7 +116,7 @@ describe("v2 record API", () => {
     const manualResponse = await resultBody(manual, "us.nv.manual");
     expect(manualResponse).toMatchObject({ result: "manual_required", manualHandoff: { url: "https://example.gov/lookup" } });
 
-    const pending = createRecordApi({ repository: fakeRepository(), sources: [source({ id: "us.example.browser" })], boardInventory: inventory("us.example.browser", "browser_lookup") });
+    const pending = createRecordApi({ repository: fakeRepository(), sources: [source({ id: "us.example.browser", redistributionStatus: "unknown" })], boardInventory: inventory("us.example.browser", "browser_lookup") });
     expect(await resultOf(pending, "us.example.browser")).toBe("pending");
 
     const unavailable = createRecordApi({ repository: fakeRepository(), sources: [source({ id: "us.example.blocked" })], boardInventory: inventory("us.example.blocked", "blocked") });
@@ -142,7 +142,7 @@ describe("v2 record API", () => {
     const detail = await (await api(new Request("https://api.example.test/api/v2/licenses/record-1"))).json();
     const verification = await resultBody(api, record.sourceId);
     const ambiguousApi = createRecordApi({
-      repository: fakeRepository({ records: [reviewed, { ...reviewed, id: "record-2" }] }),
+      repository: fakeRepository({ records: [reviewed, { ...reviewed, id: "record-2" }], nextCursor: "more-candidates" }),
       sources: [source()], boardInventory: inventory(),
     });
     const ambiguous = await resultBody(ambiguousApi, record.sourceId);
@@ -195,6 +195,8 @@ describe("v2 record API", () => {
     { ...record, canonicalRecord: { ...canonicalRecord, publication: { ...canonicalRecord.publication, disposition: "withheld" } } },
     { ...record, canonicalRecord: { ...canonicalRecord, source: { ...canonicalRecord.source, redistributionStatus: "unknown" } } },
     { ...record, canonicalRecord: { ...canonicalRecord, sensitivity: { ...canonicalRecord.sensitivity, redactedFields: ["license.licenseNumber"] } } },
+    { ...record, canonicalRecord: { ...canonicalRecord, sensitivity: { ...canonicalRecord.sensitivity, redactedFields: ["raw"] } } },
+    { ...record, canonicalRecord: { ...canonicalRecord, sensitivity: { ...canonicalRecord.sensitivity, redactedFields: ["raw.fingerprint"] } } },
     { ...record, canonicalRecord: { ...canonicalRecord, sensitivity: { ...canonicalRecord.sensitivity, redactedFields: ["contact.addresses.street"] } } },
     { ...record, canonicalRecord: { schemaVersion: "2.0" } },
   ])("keeps withheld, unapproved, or incomplete records out of public results (case %#)", async (privateRecord) => {
@@ -209,16 +211,46 @@ describe("v2 record API", () => {
   });
 
   it("withholds previously approved records when the current source policy disallows redistribution", async () => {
+    const repository = fakeRepository({ records: [record], record, nextCursor: "past-approved-source" });
     const api = createRecordApi({
-      repository: fakeRepository({ records: [record], record }),
+      repository,
       sources: [source({ redistributionStatus: "restricted" })],
       boardInventory: inventory(),
     });
     const search = await api(new Request("https://api.example.test/api/v2/licenses/search?license=CGC1234567"));
-    expect(await search.json()).toMatchObject({ records: [] });
+    expect(await search.json()).toMatchObject({ records: [], nextCursor: null });
     const detail = await api(new Request("https://api.example.test/api/v2/licenses/record-1"));
     expect(detail.status).toBe(404);
     expect(await resultOf(api, record.sourceId)).toBe("not_found");
+    expect(repository.searchLicenses).not.toHaveBeenCalled();
+  });
+
+  it("pages general searches only over sources with current redistribution approval", async () => {
+    const revokedId = "us.example.revoked";
+    const repository = fakeRepository({ records: [record], nextCursor: "more-approved-records" });
+    const api = createRecordApi({
+      repository,
+      sources: [source(), source({ id: revokedId, redistributionStatus: "restricted" })],
+      boardInventory: inventory(),
+    });
+    const approved = await api(new Request("https://api.example.test/api/v2/licenses/search?license=CGC1234567"));
+    expect(await approved.json()).toMatchObject({ records: [{ id: record.id }], nextCursor: "more-approved-records" });
+    expect(repository.searchLicenses).toHaveBeenCalledWith(expect.objectContaining({ publishedSourceIds: [record.sourceId] }));
+    const revoked = await api(new Request(`https://api.example.test/api/v2/licenses/search?license=CGC1234567&source=${revokedId}`));
+    expect(await revoked.json()).toMatchObject({ records: [], nextCursor: null });
+    expect(repository.searchLicenses).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("leaves an unfinished verification indeterminate when a public match has been seen=%s", async (hasPublicMatch) => {
+    const withheld = { ...record, publicationDisposition: "withheld" as const };
+    const repository = fakeRepository({ records: [withheld, hasPublicMatch ? record : withheld], nextCursor: "more-candidates" });
+    const api = createRecordApi({ repository, sources: [source()], boardInventory: inventory(record.sourceId, "browser_lookup") });
+    expect(await resultBody(api, record.sourceId)).toMatchObject({
+      result: "source_unavailable",
+      reasons: ["Public indexed matches could not be determined within the verification limit."],
+    });
+    expect(repository.searchLicenses).toHaveBeenCalledTimes(1);
+    expect(repository.enqueueVerification).not.toHaveBeenCalled();
   });
 
   it("keeps business search from identifying a redacted business name", async () => {
@@ -260,9 +292,9 @@ describe("v2 record API", () => {
   });
 });
 
-function fakeRepository(input: { records?: StoredLicenseRecord[]; record?: StoredLicenseRecord } = {}): RecordRepository {
+function fakeRepository(input: { records?: StoredLicenseRecord[]; record?: StoredLicenseRecord; nextCursor?: string } = {}): RecordRepository {
   return {
-    searchLicenses: vi.fn(async () => ({ records: input.records ?? [], nextCursor: null })),
+    searchLicenses: vi.fn(async () => ({ records: input.records ?? [], nextCursor: input.nextCursor ?? null })),
     getLicense: vi.fn(async () => input.record ?? null),
     enqueueVerification: vi.fn(async () => ({ id: "job-1", status: "pending" as const })),
     getVerificationJob: vi.fn(async () => null),

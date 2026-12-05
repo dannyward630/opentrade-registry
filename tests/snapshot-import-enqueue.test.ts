@@ -92,6 +92,43 @@ describe("snapshot import enqueue", () => {
     expect(query).not.toHaveBeenCalled();
   });
 
+  it("rejects a future acquisition before inspection, archiving, or database access", async () => {
+    const query = vi.fn(async () => ({ rows: [{
+      snapshot_database_id: "17",
+      snapshot_public_id: "snapshot-public-1",
+      job_database_id: "31",
+      job_public_id: "job-public-1",
+      job_status: "pending",
+      snapshot_created: true,
+      job_created: true,
+    }] }));
+    const inspectFile = vi.fn(async () => ({ filePath: "/snapshots/fl.csv", sha256: "a".repeat(64), bytes: 42 }));
+    const archive = archiveStub();
+    const common = {
+      sql: { query } as WorkerSqlClient,
+      sourcePolicy: policy(),
+      allowedRoot: "/snapshots",
+      maxBytes: 1_024,
+      archiveBucket: "opentrade-snapshots",
+      now: () => Date.parse("2026-07-10T12:00:00.000Z"),
+      archive,
+      inspectFile,
+    };
+
+    await expect(enqueueSnapshotImport({
+      ...common,
+      request: request({ fetchedAt: "2026-07-10T12:01:00.001Z" }),
+    })).rejects.toThrow("more than one minute in the future");
+    expect(inspectFile).not.toHaveBeenCalled();
+    expect(archive.ensureArchived).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+
+    await expect(enqueueSnapshotImport({
+      ...common,
+      request: request({ fetchedAt: "2026-07-10T12:01:00.000Z" }),
+    })).resolves.toMatchObject({ jobCreated: true });
+  });
+
   it("does not access Postgres when immutable archive verification fails", async () => {
     const query = vi.fn();
     const archive = { ensureArchived: vi.fn(async () => { throw new Error("archive checksum mismatch"); }) };

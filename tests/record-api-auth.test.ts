@@ -191,7 +191,7 @@ function jobRequest(apiKey?: string): Request {
 
 function browserSource() {
   return {
-    sources: [{ id: "us.example.browser", name: "Example lookup", sourceUrl: "https://example.gov/lookup" }],
+    sources: [{ id: "us.example.browser", name: "Example lookup", sourceUrl: "https://example.gov/lookup", redistributionStatus: "allowed" as const }],
     boardInventory: inventory([{
       id: "us.example.browser",
       jurisdiction: { country: "US", state: "FL" },

@@ -16,7 +16,7 @@ The generated [OpenAPI 3.1 document](openapi-v2.json) is checked for drift durin
 - `POST /api/v2/developer/keys`: create a key and disclose its raw value once.
 - `DELETE /api/v2/developer/keys/:id`: revoke a key owned by the authenticated developer.
 
-Search requires a `license` or `business` value. `limit` defaults to 25 and cannot exceed 100. Postgres queries are parameterized, use keyset pagination, and return only records whose publication review disposition is `allowed`.
+Search requires a `license` or `business` value. `limit` defaults to 25 and cannot exceed 100. Postgres queries are parameterized, use keyset pagination across currently approved sources, and return only records whose publication review disposition is `allowed`.
 
 ## Public Record Fields
 
@@ -24,7 +24,7 @@ Search, record detail, and indexed verification use the same projection. The sto
 
 The public `canonicalRecord` can omit fields present in private storage. Personnel, unstructured compliance details, import run IDs, review notes, per-record caveats, and embedded address raw data stay private. For `business_only` records, business addresses, email, and phone require their corresponding personal-data flag to be explicitly false. Other sensitivity levels omit contact details and licensee names from the public record.
 
-Reviewers may list additional private fields in `sensitivity.redactedFields` using case-sensitive dot paths from the canonical root, such as `identity.licenseeName` or `contact.addresses.line1`. Paths through arrays apply to every element. The API removes those fields from the projection and removes corresponding optional values from the outer summary. Unrecognized paths and redactions of required summary fields withhold the record. A record-specific source URL or contact website requires `business_only` sensitivity, three explicitly false personal-data flags, and an empty redaction list. Opaque `raw` data also requires separate `allowed` approval.
+Reviewers may list additional private fields in `sensitivity.redactedFields` using case-sensitive dot paths from the canonical root, such as `identity.licenseeName` or `contact.addresses.line1`. Paths through arrays apply to every element. The API removes those fields from the projection and removes corresponding optional values from the outer summary. Unrecognized paths and redactions of required summary fields withhold the record. This includes a redacted raw fingerprint that also serves as the record version. A record-specific source URL or contact website requires `business_only` sensitivity, three explicitly false personal-data flags, and an empty redaction list. Opaque `raw` data also requires separate `allowed` approval.
 
 Verification-job polling returns the job ID and status. Worker result payloads are internal.
 
@@ -46,8 +46,8 @@ Anonymous rate-limit identity comes from the Node server's accepted socket, not 
 - `ambiguous`: more than one current indexed record matched.
 - `pending`: a permitted browser lookup job was queued.
 - `manual_required`: the user must complete the official lookup.
-- `not_found`: no indexed match appeared in a source with indexed coverage.
-- `source_unavailable`: the source is blocked or deprecated.
+- `not_found` means no public indexed match appeared for the requested source.
+- `source_unavailable` means the source is blocked or deprecated, or the bounded index lookup could not determine whether the public records contain a match or an ambiguity.
 
 `not_found` never means that a person or business is unlicensed. Responses retain source URLs, observation time, source snapshot/version identifiers, caveats, and coverage context.
 

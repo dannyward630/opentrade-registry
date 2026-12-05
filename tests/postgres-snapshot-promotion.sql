@@ -34,6 +34,7 @@ begin
       (6, 28, 12, 12, 1, '[]', 'unresolved errors'),
       (10, 16, 5,  5, 0, '[]', 'below half'),
       (11, 29, 5,  5, 0, '[]', 'below half'),
+      (12, 30, 12, 12, 0, '[]', 'more than one minute in the future'),
       (7, 20, 12, 12, 0, '[]', null),
       (8, 15,  5,  5, 0, '[]', 'was acquired before'),
       (9, 20, 12, 12, 0, '[]', null)
@@ -43,7 +44,8 @@ begin
     insert into opentrade.source_snapshots (source_id, source_url, object_key, sha256, compressed_bytes, fetched_at)
     values (v_source, 'https://example.gov/synthetic.csv', 'synthetic/promotion/' || v_fixture.num,
             v_sha256, 42,
-            '2026-07-10T12:00:00Z'::timestamptz + make_interval(secs => v_fixture.seconds))
+            case when v_fixture.num = 12 then clock_timestamp() + interval '1 day'
+              else now() - interval '1 day' + make_interval(secs => v_fixture.seconds) end)
     returning id into v_snapshot;
 
     insert into opentrade.import_manifests (
@@ -126,6 +128,19 @@ begin
       raise exception 'Unexpected license-change events after fixture %', v_fixture.num;
     end if;
   end loop;
+
+  if (
+    select manifest.public_id
+    from opentrade.import_manifests manifest
+    join opentrade.source_snapshots snapshot
+      on snapshot.id = manifest.source_snapshot_id and snapshot.source_id = manifest.source_id
+    where manifest.source_id = v_source and snapshot.sha256 = lpad(to_hex(3), 64, '0')
+      and manifest.adapter_package = '@opentrade-registry/synthetic-test'
+      and manifest.adapter_version = '1.0.0'
+      and manifest.status = 'rejected' and manifest.failure ->> 'code' = 'snapshot_volume_review_required'
+  ) is distinct from v_reduced_public_id then
+    raise exception 'Rejected manifest could not be recovered without a completed job result';
+  end if;
 
   if has_table_privilege('opentrade_worker', 'opentrade.snapshot_volume_review', 'INSERT')
     or has_function_privilege('opentrade_worker', 'opentrade.resume_volume_rejected_import(uuid,text)', 'EXECUTE')

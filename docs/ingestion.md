@@ -23,7 +23,7 @@ The worker records source layout diagnostics from the adapter before promotion. 
 
 The official DBPR construction extract includes rows with neither a primary nor an alternate license identifier and distinct rows that share a normalized license key. Strict v2 promotion with the default license-number key cannot accept this file as a current-table snapshot. The local Florida roster workflow can check the identifier-bearing records, report ambiguous matches, and report the count of unindexable rows.
 
-Migration `0005_snapshot_promotion_guards.sql` checks the actual staged rows before changing current records or writing change events. Under the source lock it compares the archived acquisition time to the last accepted observation. A strictly older acquisition can be archived and staged for replay. It cannot replace the current observation. The volume gate requires a documented review before promoting a non-empty refresh with fewer than half the records of its last accepted observation when that observation contained at least ten. A source's first non-empty extract has no historical baseline, so its input still needs source and completeness review.
+Migration `0005_snapshot_promotion_guards.sql` checks the actual staged rows before changing current records or writing change events. Under the source lock it compares the archived acquisition time to the last accepted observation. A strictly older acquisition can be archived and staged for replay. It cannot replace the current observation. The enqueue command and database promotion both reject acquisition times more than one minute ahead of their respective clocks. This allowance covers minor clock differences between hosts. The volume gate requires a documented review before promoting a non-empty refresh with fewer than half the records of its last accepted observation when that observation contained at least ten. A source's first non-empty extract has no historical baseline, so its input still needs source and completeness review.
 
 A fully staged import that fails just the volume gate gets a `rejected` manifest. The worker completes the job with `promoted: false` and `promotion.status: "rejected"`, so that job does not requeue. Staged records and the first rejection stay available for review. The private manifest stores the rejected checksum and the comparison baseline in `metadata.firstVolumeRejection`.
 
@@ -37,13 +37,32 @@ where source_id = '<source ID>' and sha256 = '<verified SHA-256>'
 returning source_snapshot_id, reviewed_by, reviewed_at;
 ```
 
-You can record approval before the import runs. For a rejected manifest, re-run the original local snapshot enqueue command below to recheck archive integrity, storage admission, and the source publication policy immediately before resuming. The command returns the existing job for the registered bytes. Use that job UUID to locate the rejected manifest. Then resume the manifest with the same verified SHA-256 as the database owner.
+You can record approval before the import runs. For a rejected manifest, re-run the original local snapshot enqueue command below to recheck archive integrity, storage admission, and the source publication policy immediately before resuming. The command returns the existing job for the registered bytes. Use that job UUID to locate the rejected manifest.
 
 ```sql
 select result ->> 'manifestId' as manifest_id
 from opentrade.worker_jobs
 where public_id = '<job UUID>' and result #>> '{promotion,status}' = 'rejected';
+```
 
+If the worker recorded the rejection and then lost its connection before saving the job result, use the registered source ID, verified checksum, and the original adapter identity. The original job payload carries `adapterPackage` and `adapterVersion`.
+
+```sql
+select manifest.public_id as manifest_id
+from opentrade.import_manifests manifest
+join opentrade.source_snapshots snapshot
+  on snapshot.id = manifest.source_snapshot_id and snapshot.source_id = manifest.source_id
+where manifest.source_id = '<source ID>'
+  and snapshot.sha256 = '<verified SHA-256>'
+  and manifest.adapter_package = '<adapter package>'
+  and manifest.adapter_version = '<adapter version>'
+  and manifest.status = 'rejected'
+  and manifest.failure ->> 'code' = 'snapshot_volume_review_required';
+```
+
+Resume the manifest with the same verified SHA-256 as the database owner.
+
+```sql
 select opentrade.resume_volume_rejected_import('<rejected manifest UUID>', '<verified SHA-256>');
 ```
 

@@ -26,6 +26,13 @@ import { OPENTRADE_CLI_EXIT_CODES } from "../exit-codes.js";
 
 const STALE_AFTER_DAYS = 14;
 const DAY_MS = 86_400_000;
+const DBPR_PUBLICATION_TIME_ZONE = "America/New_York";
+const dbprDateFormat = new Intl.DateTimeFormat("en-US", {
+  timeZone: DBPR_PUBLICATION_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
 
 type RosterSource = {
   adapter: TradeLicenseSourceAdapter;
@@ -77,7 +84,7 @@ export async function checkRoster(options: RosterOptions): Promise<void> {
   const evaluatedAt = timestamp(options.asOf, "--as-of") ?? checkedAt;
   const current = snapshotEvidence(options.file, checkedAt);
   const prior = options.previous ? snapshotEvidence(options.previous, checkedAt) : undefined;
-  if (prior?.publishedAt && current.publishedAt && isLaterPublication(prior.publishedAt, current.publishedAt)) {
+  if (prior?.publishedAt && current.publishedAt && isLaterRosterEvidence(prior.publishedAt, current.publishedAt)) {
     invalidInput("The previous file's publication time is later than the current file's publication time.");
   }
 
@@ -117,7 +124,11 @@ export async function checkRoster(options: RosterOptions): Promise<void> {
       normalizer: FL_DBPR_NORMALIZER_VERSION,
       canonicalSchema: OPENTRADE_CANONICAL_SCHEMA_VERSION,
     },
-    freshnessPolicy: { staleAfterDays: STALE_AFTER_DAYS, basis: "caller_supplied_agency_publication_date_or_time" },
+    freshnessPolicy: {
+      staleAfterDays: STALE_AFTER_DAYS,
+      basis: "caller_supplied_agency_publication_date_or_time",
+      dateOnlyTimeZone: DBPR_PUBLICATION_TIME_ZONE,
+    },
     current: { ...after.evidence, accepted: after.accepted },
     previous: before ? { ...before.evidence, accepted: before.accepted } : null,
     results,
@@ -135,17 +146,17 @@ export async function checkRoster(options: RosterOptions): Promise<void> {
 function snapshotEvidence(input: LocalFileOptions, checkedAt: string): SnapshotEvidence {
   const publishedAt = publicationDate(input.publishedAt);
   const acquiredAt = timestamp(input.acquiredAt, "acquisition time");
-  if (publishedAt && acquiredAt && Date.parse(publishedAt) > Date.parse(acquiredAt)) {
+  if (publishedAt && acquiredAt && isLaterRosterEvidence(publishedAt, acquiredAt)) {
     invalidInput("The agency publication time must be on or before the supplied acquisition time.");
   }
-  if ([publishedAt, acquiredAt].some((value) => value && Date.parse(value) > Date.parse(checkedAt))) {
+  if ([publishedAt, acquiredAt].some((value) => value && isLaterRosterEvidence(value, checkedAt))) {
     invalidInput("Publication and acquisition times must be on or before the query time.");
   }
   return {
     inputFile: resolve(input.path),
     publishedAt,
     acquiredAt,
-    freshness: !publishedAt ? "unknown" : Date.parse(checkedAt) - Date.parse(publishedAt) > STALE_AFTER_DAYS * DAY_MS ? "stale" : "fresh",
+    freshness: rosterFreshness(publishedAt, checkedAt),
     sha256: null,
     recordCount: null,
     contractorRecordCount: null,
@@ -384,10 +395,28 @@ function publicationDate(value: string | undefined): string | null {
   return timestamp(value, "publication time");
 }
 
-function isLaterPublication(previous: string, current: string): boolean {
-  // Compare days if one source gives only a day. Times within that day have unknown order.
-  if (previous.length === 10 || current.length === 10) return previous.slice(0, 10) > current.slice(0, 10);
-  return previous > current;
+export function isLaterRosterEvidence(left: string, right: string): boolean {
+  // Posted dates have day precision. Exact times within the same Florida day have unknown order relative to a posted date.
+  if (isDateOnly(left) || isDateOnly(right)) return dbprCalendarDay(left) > dbprCalendarDay(right);
+  return left > right;
+}
+
+export function rosterFreshness(publishedAt: string | null, checkedAt: string): SnapshotEvidence["freshness"] {
+  if (!publishedAt) return "unknown";
+  // Subtract calendar day ordinals for date-only evidence, independent of the length of a local day.
+  const observed = isDateOnly(publishedAt) ? dbprCalendarDay(checkedAt) : checkedAt;
+  return Date.parse(observed) - Date.parse(publishedAt) > STALE_AFTER_DAYS * DAY_MS ? "stale" : "fresh";
+}
+
+function isDateOnly(value: string): boolean {
+  return value.length === 10;
+}
+
+function dbprCalendarDay(value: string): string {
+  if (isDateOnly(value)) return value;
+  const [month, day, year] = dbprDateFormat.format(new Date(value)).split("/");
+  if (!year || !month || !day) throw new Error("Unable to format the Florida publication day.");
+  return `${year.padStart(4, "0")}-${month}-${day}`;
 }
 
 function timestamp(value: string | undefined, label: string): string | null {

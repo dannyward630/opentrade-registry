@@ -7,7 +7,7 @@ All notable changes follow semantic versioning from v1 onward.
 - Enforced publication and field redaction on public v2 record responses. Record search, detail, verification, and job polling share request limits. Job polling returns job metadata.
 - Added local Florida construction and electrical roster checks, snapshot comparisons, and Markdown and JSON evidence. Updated the pilot source contracts using DBPR's coverage, code, and refresh documentation.
 
-- Protect current v2 records from older or structurally invalid imports. Require an audited, checksum-specific review before promoting an empty or sharply reduced extract. Database owners can resume an eligible volume rejection with its original staging and audit evidence.
+- Protect current v2 records from older, future-dated, or structurally invalid imports. Require an audited, checksum-specific review before promoting an empty or sharply reduced extract. Database owners can resume an eligible volume rejection with its original staging and audit evidence.
 
 - Made time-dependent license normalization reproducible using an explicit evaluation time that defaults to snapshot acquisition. An optional canonical status timestamp records the evaluation, and source-change events still compare raw fingerprints.
 

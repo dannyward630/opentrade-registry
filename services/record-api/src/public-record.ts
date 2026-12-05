@@ -25,6 +25,8 @@ export function projectPublicRecord(record: StoredLicenseRecord, registeredSourc
   for (const path of redactedFields) {
     if (!isCanonicalField(canonicalTradeLicenseRecordV2Schema, path.split("."))) return null;
     if (requiredFields.some((field) => field === path || field.startsWith(path + "."))) return null;
+    if ((path === "raw" || path === "raw.fingerprint") &&
+      (canonical.recordVersion === raw.fingerprint || record.recordVersion === raw.fingerprint)) return null;
   }
 
   const businessOnly = sensitivity.level === "business_only";

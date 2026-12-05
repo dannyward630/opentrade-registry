@@ -27,6 +27,10 @@ export function createPostgresRecordRepository(client: SqlClient): RecordReposit
       }
       add(where, values, "current.jurisdiction_state", "=", query.state);
       add(where, values, "current.source_id", "=", query.sourceId);
+      if (query.publishedSourceIds) {
+        values.push(query.publishedSourceIds);
+        where.push(`current.source_id = any($${values.length}::text[])`);
+      }
       add(where, values, "current.normalized_status", "=", query.status);
       if (query.trade) {
         values.push(query.trade);
