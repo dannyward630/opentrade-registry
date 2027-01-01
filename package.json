@@ -89,12 +89,12 @@
     "@opentrade-registry/core": "workspace:*",
     "@opentrade-registry/registry": "workspace:*",
     "@opentrade-registry/storage-sqlite": "workspace:*",
-    "@supabase/supabase-js": "^2.117.2",
-    "@types/node": "^26.6.3",
+    "@supabase/supabase-js": "^2.121.0",
+    "@types/node": "^26.6.12",
     "fast-check": "^4.10.2",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.3",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
     "vitest": "^4.1.12",
     "zod": "^4.6.6"
   }

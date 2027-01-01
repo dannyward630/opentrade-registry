@@ -44,9 +44,9 @@
   },
   "dependencies": {
     "@opentrade-registry/core": "workspace:*",
-    "sql.js": "^1.14.2"
+    "sql.js": "^1.17.0"
   },
   "devDependencies": {
-    "@types/sql.js": "^1.4.11"
+    "@types/sql.js": "^1.16.1"
   }
 }

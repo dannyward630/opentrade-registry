@@ -14,8 +14,8 @@
   },
   "dependencies": {
     "@opentrade-registry/core": "workspace:*",
-    "@supabase/supabase-js": "^2.117.2",
-    "pg": "^8.23.0"
+    "@supabase/supabase-js": "^2.121.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1"
